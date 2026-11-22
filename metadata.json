@@ -1,0 +1,6 @@
+{
+  "name": "Битва Чародеев — Wizard War Legendary",
+  "description": "Эпическая 3D/2D экшен-игра: свободное 3D перемещение, вращение камеры, магические дуэли чародеев, парирование, стихийные реакции, ультимейты и боссы",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
