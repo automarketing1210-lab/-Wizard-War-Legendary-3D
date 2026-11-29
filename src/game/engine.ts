@@ -67,21 +67,35 @@ import {
   getSkeletonLabel as getCatalogSkeletonLabel,
   getSkyrimSchoolInfo,
   getSpellName,
-  getSummonPortalName,
   localizeBossName
 } from './i18nCatalogs';
 import {
   ARENA_ALTAR_LECTERN,
-  ARENA_EXPLOSIVE_BARRELS,
-  ARENA_FLOOR_TRAPS,
-  ARENA_SUMMON_PORTALS,
-  SummonPortalDef,
+  CASTLE_STAGE_META,
+  UndeadSpawnDef,
   checkProjectileSegmentCoverHit,
   findBestCoverPoint,
   findNearestAmmoRack,
+  getActiveBound,
   getArenaFloorHeight,
+  getMainTombPos,
+  getPlayerSpawnPos,
+  getPlayerSpawnZ,
+  getStageChests,
+  getStageDartTraps,
+  getStageExplosiveBarrels,
+  getStageFloorHeight,
+  getStageFloorTraps,
+  getStageManaCrystals,
+  getStageNorthGatePos,
+  getStageNorthGateZ,
+  getStagePendulumTraps,
+  getStageSecretSwitches,
+  getStageUndeadSpawns,
   getTrapAvoidanceVector,
   hasLineOfSight,
+  hasStageAltar,
+  isPointInFreeWorldRiver,
   resolveCoverCollision
 } from './arenaLayout';
 import {
@@ -159,6 +173,16 @@ export class GameEngine {
   private waterHealTick = 0;
   public enlightenmentT = 0;
   public enlightenmentLevel = 1;
+  public castleStage = 1;
+  public cryptKeyDroppedThisRoom = false;
+  public mainTombOpenedThisRoom = false;
+  public gateOpenTriggered = false;
+  public hallBossDefeated = false;
+  public openedSecretIds = new Set<string>();
+  public usedCrystalIds = new Set<string>();
+  public exploredCells = new Set<string>();
+  private pendulumHitCooldown = 0;
+  private dartTrapTimers: Record<string, number> = {};
 
   public weather = 'clear';
   public weatherT = 0;
@@ -176,6 +200,8 @@ export class GameEngine {
   public keys = {
     left: false,
     right: false,
+    turnLeft: false,
+    turnRight: false,
     forward: false,
     backward: false,
     duck: false,
@@ -198,10 +224,46 @@ export class GameEngine {
   public onEnlightenment?: (lvl: number) => void;
   public onOpenNpcDialog?: (npcKey: NpcMageKey) => void;
   public onGrimoireClaimed?: (firstTime: boolean) => void;
+  public onGateTriggered?: (stage: number) => void;
+  public onStageChange?: (stage: number) => void;
+  public onStageThought?: (payload: { stage: number; text: string; accent: string }) => void;
   public onResetDash?: () => void;
   public onCameraRecoil?: (kind: 'cast' | 'melee' | 'bash' | 'block' | 'parry' | 'hurt', intensity?: number, dirRight?: number) => void;
   public onMeleeBreakProps?: (px: number, pz: number, fwdX: number, fwdZ: number, reach: number, dmgMult: number) => boolean;
   public onSignificantSave?: (reason: string) => void;
+
+  private floorY(x: number, z: number): number {
+    return getStageFloorHeight(x, z, this.castleStage);
+  }
+
+  private boundLimit(): number {
+    return getActiveBound(this.castleStage);
+  }
+
+  private resolveCol(x: number, z: number, radius = 1.15, bound = this.boundLimit(), currentWorldY?: number) {
+    return resolveCoverCollision(x, z, radius, bound, this.castleStage, false, this.openedSecretIds, currentWorldY);
+  }
+
+  private hasLos(ax: number, az: number, bx: number, bz: number): boolean {
+    return hasLineOfSight(ax, az, bx, bz, this.castleStage, this.openedSecretIds);
+  }
+
+  private checkProjCover(ax: number, ay: number, az: number, bx: number, by: number, bz: number, radius = 0.55) {
+    return checkProjectileSegmentCoverHit(ax, ay, az, bx, by, bz, radius, this.castleStage, this.openedSecretIds);
+  }
+
+  public revealExploredAround(px: number, pz: number) {
+    if (this.castleStage >= 5) return;
+    const gx = Math.round(px / 6);
+    const gz = Math.round(pz / 6);
+    for (let dx = -4; dx <= 4; dx++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        if (dx * dx + dz * dz <= 18) {
+          this.exploredCells.add(`${gx + dx},${gz + dz}`);
+        }
+      }
+    }
+  }
 
   private notifySave(reason: string) {
     if (this.onSignificantSave) {
@@ -423,10 +485,13 @@ export class GameEngine {
     const bonus = LEVEL_BONUS(this.save.playerLevel || 1);
     const skills = this.save.skills || DEFAULT_HERO_SKILLS;
     const shieldGear = getShieldGearBonus(this.save);
-    const maxHp = 100 + this.armorHP() + tomeHp + bonus.hp;
+    const isHumblerStart = this.castleStage === 1 && (this.save.playerLevel || 1) === 1;
+    const baseHpPool = isHumblerStart ? 85 : 100;
+    const maxHp = baseHpPool + this.armorHP() + tomeHp + bonus.hp;
     const tomeMana = (this.save.ancientTomes?.mana_fountain ? 30 : 0) + (this.save.ancientTomes?.altar_grimoire ? 15 : 0);
     const ancientManaBonus = Math.max(0, (skills.ancientKnowledge || 1) - 1) * 6;
-    this.manaMax = (this.save.permManaMax || 100) + tomeMana + bonus.mana + ancientManaBonus;
+    const baseManaPool = isHumblerStart ? Math.min(80, this.save.permManaMax || 100) : (this.save.permManaMax || 100);
+    this.manaMax = baseManaPool + tomeMana + bonus.mana + ancientManaBonus;
     const armorSum =
       (this.save.armor.cloak || 0) +
       (this.save.armor.boots || 0) +
@@ -514,7 +579,18 @@ export class GameEngine {
     if (this.nearbyLootTarget) {
       if (this.nearbyLootTarget.kind === 'chest') {
         this.nearbyLootTarget.label = t('engTrophyChestLabel');
-      } else {
+      } else if (this.nearbyLootTarget.kind === 'tomb') {
+        this.nearbyLootTarget.label =
+          (this.save.cryptKeys || 0) > 0 ? t('engOpenMainTombLabel') : t('engMainTombLockedLabel');
+      } else if (this.nearbyLootTarget.kind === 'drop') {
+        if (this.nearbyLootTarget.itemId === 'crypt_key') {
+          this.nearbyLootTarget.label = t('engCryptKeyItemLabel');
+        } else if (this.nearbyLootTarget.itemId) {
+          const g = RPG_GEAR_CATALOG[this.nearbyLootTarget.itemId];
+          const lang = getCurrentLanguage();
+          if (g) this.nearbyLootTarget.label = `${g.icon} ${g.name[lang] || g.name.ru}`;
+        }
+      } else if (this.nearbyLootTarget.kind === 'corpse') {
         const fc = this.fallenCorpses.find(c => c.id === this.nearbyLootTarget?.id);
         if (fc) {
           const skelName = this.getSkeletonLabel(fc.variant);
@@ -663,13 +739,27 @@ export class GameEngine {
     };
   }
 
-  public startGame() {
+  public startGame(stageOverride?: number) {
     Sound.init();
     const loc = LOCATIONS[this.save.selectedLocation || 0] || LOCATIONS[0];
     this.weather = loc.defaultWeather || 'clear';
 
-    const isBoss = this.save.totalWins > 0 && this.save.totalWins % 5 === 0;
+    const stage = Math.max(1, Math.min(5, stageOverride ?? this.save.castleStage ?? 1));
+    this.castleStage = stage;
+    this.save.castleStage = stage;
+    if (stage >= 5) {
+      this.save.unlockedFreeWorld = true;
+    }
+
+    const isBoss = this.is3DMode
+      ? stage === 4
+      : this.save.totalWins > 0 && this.save.totalWins % 5 === 0;
     this.isBossFight = isBoss;
+    this.cryptKeyDroppedThisRoom = false;
+    this.mainTombOpenedThisRoom = false;
+    this.gateOpenTriggered = false;
+    this.hallBossDefeated = false;
+
     this.p1 = this.makePlayer();
     this.p2 = this.makeEnemy(isBoss);
     this.projectiles = [];
@@ -685,10 +775,7 @@ export class GameEngine {
     this.ult = 0;
     this.cataclysmT = 0;
     this.cataclysmType = '';
-    const tomeMana = (this.save.ancientTomes?.mana_fountain ? 30 : 0) + (this.save.ancientTomes?.altar_grimoire ? 15 : 0);
-    const bonus = LEVEL_BONUS(this.save.playerLevel || 1);
-    const ancientManaBonus = Math.max(0, ((this.save.skills?.ancientKnowledge || 1) - 1)) * 6;
-    this.manaMax = (this.save.permManaMax || 100) + tomeMana + bonus.mana + ancientManaBonus;
+    this.manaMax = this.p1 ? this.manaMax : (this.save.permManaMax || 100);
     this.mana = this.manaMax;
     this.chestTimer = 320;
     this.dropCooldown = 1600;
@@ -704,59 +791,97 @@ export class GameEngine {
     this.bossSummonDelayTimer = 0;
     this.pendingPortalSpawn = null;
     this.impactEvents = [];
-    this.altarGrimoireClaimedThisBattle = false;
+    this.altarGrimoireClaimedThisBattle = !hasStageAltar(stage);
     this.nearAltarGrimoire = false;
     this.fallenCorpses = [];
     this.groundDrops = [];
     this.nextDropId = 1;
-    this.activeZoneId = 'circle_hall';
+    this.activeZoneId = stage >= 5 ? 'myrtana_valley' : 'circle_hall';
     this.waterHealTick = 0;
     this.enlightenmentT = 0;
     this.nearbyLootTarget = null;
     this.nextCorpseId = 1;
-    this.arenaChests = [
-      { id: 1, x: -73, z: -73, opened: false, respawnT: 0 },
-      { id: 2, x: 73, z: 73, opened: false, respawnT: 0 }
-    ];
+    this.openedSecretIds.clear();
+    this.usedCrystalIds.clear();
+    this.exploredCells.clear();
+    this.pendulumHitCooldown = 0;
+    this.dartTrapTimers = {};
+    for (const dtDef of getStageDartTraps(stage)) {
+      this.dartTrapTimers[dtDef.id] = dtDef.phaseOffset + 1.2;
+    }
+    const chestCoords = getStageChests(stage);
+    this.arenaChests =
+      stage >= 5
+        ? []
+        : chestCoords.map(c => ({ id: c.id, x: c.x, z: c.z, opened: false, respawnT: 0 }));
     this.p1.weaponStance = this.weaponStance;
-    this.arenaTraps = ARENA_FLOOR_TRAPS.map((def, idx) => ({
-      id: def.id,
-      x: def.x,
-      z: def.z,
-      radius: def.radius,
-      state: 'idle' as const,
-      timer: 140 + ((idx * 115) % 240),
-      hitCooldown: 0
-    }));
-    this.explosiveBarrels = ARENA_EXPLOSIVE_BARRELS.map((def) => ({
-      id: def.id,
-      x: def.x,
-      z: def.z,
-      radius: def.radius,
-      destroyed: false,
-      respawnT: 0
-    }));
+    this.arenaTraps =
+      stage >= 5
+        ? []
+        : getStageFloorTraps(stage).map((def, idx) => ({
+            id: def.id,
+            x: def.x,
+            z: def.z,
+            radius: def.radius,
+            state: 'idle' as const,
+            timer: 140 + ((idx * 115) % 240),
+            hitCooldown: 0
+          }));
+    this.explosiveBarrels =
+      stage >= 5
+        ? []
+        : getStageExplosiveBarrels(stage).map((def) => ({
+            id: def.id,
+            x: def.x,
+            z: def.z,
+            radius: def.radius,
+            destroyed: false,
+            respawnT: 0
+          }));
 
-    this.p1.x3d = -20;
-    this.p1.z3d = 0;
-    this.p2.x3d = 26;
-    this.p2.z3d = 0;
-    this.prevPlayerX3d = -20;
-    this.prevPlayerZ3d = 0;
+    if (this.is3DMode) {
+      const sp = getPlayerSpawnPos(stage);
+      this.p1.x3d = sp.x;
+      this.p1.z3d = sp.z;
+      (this.p1 as any).yaw = sp.yaw;
+      this.prevPlayerX3d = sp.x;
+      this.prevPlayerZ3d = sp.z;
+      this.revealExploredAround(sp.x, sp.z);
+      this.p1.x = 510 + ((this.p1.x3d as number) / 71) * 380;
+      this.p1.z = ((this.p1.z3d as number) / 71) * 380;
+    } else {
+      this.p1.x3d = -20;
+      this.p1.z3d = 0;
+      this.prevPlayerX3d = -20;
+      this.prevPlayerZ3d = 0;
+    }
+    this.p2.x3d = stage < 5 ? 24 : 0;
+    this.p2.z3d = stage < 5 ? -32 : -Math.min(28, Math.round(getActiveBound(stage) * 0.55));
     this.playerVx3d = 0;
     this.playerVz3d = 0;
 
     if (this.is3DMode) {
-      // Staggered Gothic/Two Worlds Encounter: enemy mage stays hidden until sequential guards fall
-      this.p2.waitingInAmbush = true;
-      this.p2.threatT = 0;
-      this.encounterStage = 'guards';
-      this.guardQueue = this.buildGuardQueue(isBoss);
-      this.totalGuardsCount = this.guardQueue.length;
-      this.defeatedGuardsCount = 0;
-      this.nextWaveTimer = 120;
-      this.activeGuardName = t('engGuardsApproaching');
-      this.onKillFeed?.(t('engSilentArenaFeed'), '#94a3b8');
+      if (stage >= 5) {
+        this.p2.waitingInAmbush = true;
+        this.p2.threatT = 0;
+        this.encounterStage = 'guards';
+        this.guardQueue = [];
+        this.totalGuardsCount = 0;
+        this.defeatedGuardsCount = 0;
+        this.nextWaveTimer = 0;
+        this.activeGuardName = '';
+        this.gateOpenTriggered = true;
+      } else {
+        this.p2.waitingInAmbush = true;
+        this.p2.threatT = 0;
+        this.encounterStage = 'guards';
+        this.guardQueue = this.buildGuardQueue(isBoss);
+        this.totalGuardsCount = this.guardQueue.length;
+        this.defeatedGuardsCount = 0;
+        this.nextWaveTimer = 95;
+        this.activeGuardName = t('engGuardsApproaching');
+        this.onKillFeed?.(t('engSilentArenaFeed'), '#94a3b8');
+      }
     } else {
       this.p2.waitingInAmbush = false;
       this.p2.threatT = 0;
@@ -775,11 +900,81 @@ export class GameEngine {
       }
     }
 
-    Object.keys(PETS).forEach(t => {
-      if (this.save.pets[t] > 0) this.spawnSummon(t);
+    Object.keys(PETS).forEach(tKey => {
+      if (this.save.pets[tKey] > 0) this.spawnSummon(tKey);
     });
 
-    this.onKillFeed?.(`📍 ${getLocationInfo(this.save.selectedLocation || 0).name}`, '#67e8f9');
+    const lang = getCurrentLanguage();
+    const stageMeta = CASTLE_STAGE_META[stage] || CASTLE_STAGE_META[1];
+    this.onKillFeed?.(`${stageMeta.icon} ${stageMeta.name[lang] || stageMeta.name.ru}`, stageMeta.accentHex);
+    if (this.is3DMode) {
+      this.onStageThought?.({
+        stage,
+        text: stageMeta.thought[lang] || stageMeta.thought.ru,
+        accent: stageMeta.accentHex
+      });
+    }
+    this.onStageChange?.(stage);
+    this.onStateChange?.();
+  }
+
+  public triggerHallGateSequence() {
+    if (this.gateOpenTriggered) return;
+    this.gateOpenTriggered = true;
+    this.pendingPortalSpawn = null;
+    this.activeGuardName = t('engGateOpeningShort');
+    Sound.gateOpen();
+    Sound.gateWinchLift();
+    this.shakeAmt = Math.max(this.shakeAmt, 10);
+    this.advanceStoryQuest('slay_guardians', 1);
+    const gatePos = getStageNorthGatePos(this.castleStage);
+    this.impactEvents.push({
+      x: gatePos.x,
+      y: 2.2,
+      z: gatePos.z - 1.5,
+      color: '#fbbf24',
+      kind: 'gate_slam',
+      radius: 10
+    });
+    if (this.p1) {
+      this.spawnFloatingText(this.p1.x + 40, GROUND_Y - 145, t('engGateRisingFloat'), '#4ade80', 30);
+    }
+    const lang = getCurrentLanguage();
+    const nextMeta = CASTLE_STAGE_META[Math.min(5, this.castleStage + 1)] || CASTLE_STAGE_META[5];
+    const nextName = nextMeta.name[lang] || nextMeta.name.ru;
+    this.onKillFeed?.(t('engGateRisingFeed', { next: nextName }), '#4ade80');
+    this.onGateTriggered?.(this.castleStage);
+    this.onStateChange?.();
+  }
+
+  public advanceToNextStage() {
+    if (!this.running || !this.p1 || this.castleStage >= 5) return;
+    const savedHp = Math.max(25, Math.round(this.p1.hp));
+    const savedMana = Math.max(25, Math.round(this.mana));
+    const savedGuard = Math.max(25, Math.round(this.p1.guardHp ?? this.p1.maxGuardHp ?? 100));
+    const savedStamina = Math.max(35, Math.round(this.p1.stamina ?? 100));
+    const savedUlt = this.ult;
+
+    const nextStage = Math.min(5, this.castleStage + 1);
+    this.save.castleStage = nextStage;
+    if (nextStage >= 5) {
+      this.save.unlockedFreeWorld = true;
+    }
+
+    // Grant hall clearance XP (+1-2 levels pace through the 4 halls)
+    this.addXP(nextStage === 5 ? 160 : 95);
+    this.notifySave('stage_advance');
+
+    this.startGame(nextStage);
+    if (this.p1) {
+      // Carry hero vitals seamlessly while rewarding hall entry breath
+      this.p1.hp = Math.min(this.p1.maxHp, Math.max(savedHp, Math.round(this.p1.maxHp * 0.65)));
+      this.mana = Math.min(this.manaMax, Math.max(savedMana, Math.round(this.manaMax * 0.65)));
+      this.p1.guardHp = Math.min(this.p1.maxGuardHp ?? 100, Math.max(savedGuard, Math.round((this.p1.maxGuardHp ?? 100) * 0.7)));
+      this.p1.stamina = Math.min(this.p1.maxStamina ?? 100, Math.max(savedStamina, Math.round((this.p1.maxStamina ?? 100) * 0.8)));
+      this.ult = savedUlt;
+    }
+    Sound.gateOpen();
     this.onStateChange?.();
   }
 
@@ -790,17 +985,22 @@ export class GameEngine {
     for (let i = this.enemyMinions.length - 1; i >= 0; i--) {
       remainingQueue.unshift(this.enemyMinions[i].type);
     }
+    const defaultSpawn = getPlayerSpawnPos(this.castleStage);
 
     return {
       active: true,
       savedAt: new Date().toISOString(),
       selectedLocation: this.save.selectedLocation || 0,
+      castleStage: this.castleStage,
       viewMode,
       encounterStage: this.encounterStage,
       isBossFight: this.isBossFight,
       defeatedGuardsCount: this.defeatedGuardsCount,
       totalGuardsCount: this.totalGuardsCount,
       guardQueue: remainingQueue.slice(0, 20),
+      cryptKeyDroppedThisRoom: this.cryptKeyDroppedThisRoom,
+      mainTombOpenedThisRoom: this.mainTombOpenedThisRoom,
+      gateOpenTriggered: this.gateOpenTriggered,
       playerHp: Math.max(1, Math.round(this.p1.hp)),
       playerMaxHp: Math.max(10, Math.round(this.p1.maxHp)),
       playerMana: Math.max(0, Math.round(this.mana)),
@@ -808,8 +1008,8 @@ export class GameEngine {
       playerStamina: Math.max(0, Math.round(this.p1.stamina ?? 100)),
       playerMaxStamina: Math.max(10, Math.round(this.p1.maxStamina ?? 100)),
       playerGuardHp: Math.max(0, Math.round(this.p1.guardHp ?? this.p1.maxGuardHp ?? 100)),
-      playerX3d: Number.isFinite(this.p1.x3d) ? (this.p1.x3d as number) : -20,
-      playerZ3d: Number.isFinite(this.p1.z3d) ? (this.p1.z3d as number) : 0,
+      playerX3d: Number.isFinite(this.p1.x3d) ? (this.p1.x3d as number) : defaultSpawn.x,
+      playerZ3d: Number.isFinite(this.p1.z3d) ? (this.p1.z3d as number) : defaultSpawn.z,
       weaponStance: this.weaponStance,
       playerTorchLit: this.playerTorchLit,
       enemyHp: this.p2 ? Math.max(1, Math.round(this.p2.hp)) : 100,
@@ -830,7 +1030,8 @@ export class GameEngine {
     this.weaponStance = cp.weaponStance === 'sword' ? 'sword' : 'staff';
     this.playerTorchLit = cp.playerTorchLit !== false;
 
-    this.startGame();
+    const stage = Math.max(1, Math.min(5, cp.castleStage ?? this.save.castleStage ?? 1));
+    this.startGame(stage);
     if (!this.p1 || !this.p2) return false;
 
     this.isBossFight = Boolean(cp.isBossFight);
@@ -838,6 +1039,9 @@ export class GameEngine {
     this.defeatedGuardsCount = Math.max(0, Math.min(cp.totalGuardsCount || 0, cp.defeatedGuardsCount || 0));
     this.totalGuardsCount = Math.max(this.defeatedGuardsCount, cp.totalGuardsCount || cp.guardQueue.length || 0);
     this.guardQueue = Array.isArray(cp.guardQueue) ? [...cp.guardQueue] : [];
+    this.cryptKeyDroppedThisRoom = Boolean(cp.cryptKeyDroppedThisRoom);
+    this.mainTombOpenedThisRoom = Boolean(cp.mainTombOpenedThisRoom);
+    this.gateOpenTriggered = Boolean(cp.gateOpenTriggered || stage >= 5);
 
     this.p1.maxHp = Math.max(this.p1.maxHp, cp.playerMaxHp || this.p1.maxHp);
     this.p1.hp = Math.max(1, Math.min(this.p1.maxHp, cp.playerHp));
@@ -846,16 +1050,26 @@ export class GameEngine {
     this.p1.maxStamina = Math.max(this.p1.maxStamina || 100, cp.playerMaxStamina || 100);
     this.p1.stamina = Math.max(0, Math.min(this.p1.maxStamina, cp.playerStamina));
     this.p1.guardHp = Math.max(0, Math.min(this.p1.maxGuardHp || 100, cp.playerGuardHp));
-    this.p1.x3d = Number.isFinite(cp.playerX3d) ? cp.playerX3d : -20;
-    this.p1.z3d = Number.isFinite(cp.playerZ3d) ? cp.playerZ3d : 0;
+    const fallbackSpawn = getPlayerSpawnPos(stage);
+    this.p1.x3d = Number.isFinite(cp.playerX3d) ? cp.playerX3d : fallbackSpawn.x;
+    this.p1.z3d = Number.isFinite(cp.playerZ3d) ? cp.playerZ3d : fallbackSpawn.z;
     this.p1.weaponStance = this.weaponStance;
-    this.altarGrimoireClaimedThisBattle = Boolean(cp.altarGrimoireClaimedThisBattle);
+    this.altarGrimoireClaimedThisBattle = !hasStageAltar(stage) || Boolean(cp.altarGrimoireClaimedThisBattle);
     this.time = Math.max(0, cp.battleElapsedTicks || 0);
     this.ult = Math.max(0, Math.min(this.ultMax, cp.ult || 0));
     this.combo = Math.max(0, cp.combo || 0);
     this.comboT = this.combo > 0 ? 180 : 0;
 
-    if (this.encounterStage === 'boss_duel') {
+    if (this.gateOpenTriggered && stage < 5) {
+      this.onGateTriggered?.(stage);
+    }
+
+    if (stage >= 5) {
+      this.p2.waitingInAmbush = true;
+      this.guardQueue = [];
+      this.enemyMinions = [];
+      this.activeGuardName = '';
+    } else if (this.encounterStage === 'boss_duel') {
       this.p2.waitingInAmbush = false;
       this.guardQueue = [];
       this.enemyMinions = [];
@@ -866,7 +1080,7 @@ export class GameEngine {
         this.currentEnemyTypeName = this.currentBossName;
       }
       this.onKillFeed?.(t('engContinueBossFeed'), '#fbbf24');
-    } else {
+    } else if (!this.gateOpenTriggered) {
       this.p2.waitingInAmbush = true;
       this.nextWaveTimer = 45;
       const nextWave = Math.min(this.totalGuardsCount || 1, this.defeatedGuardsCount + 1);
@@ -1040,7 +1254,7 @@ export class GameEngine {
         } else {
           const p3dX = ((this.p1 as any).x3d as number) ?? ((this.p1.x - 510) / 380) * 71;
           const p3dZ = ((this.p1 as any).z3d as number) ?? ((this.p1.z || 0) / 380) * 71;
-          const pFloor = getArenaFloorHeight(p3dX, p3dZ);
+          const pFloor = this.floorY(p3dX, p3dZ);
           const pWorldY = Math.max(pFloor, (this.p1.y || 0) * 0.10);
           pos3d = { x: p3dX, y: pWorldY + 2.8, z: p3dZ };
         }
@@ -1159,7 +1373,7 @@ export class GameEngine {
         const mx = tgt.x + (Math.random() * 180 - 90);
         const tgt3dX = inGuardStage && activeGuard ? activeGuard.x3d : ((this.p2.x3d ?? 26) + (Math.random() - 0.5) * 6);
         const tgt3dZ = inGuardStage && activeGuard ? activeGuard.z3d : ((this.p2.z3d ?? 0) + (Math.random() - 0.5) * 6);
-        const tgtFloor = getArenaFloorHeight(tgt3dX, tgt3dZ);
+        const tgtFloor = this.floorY(tgt3dX, tgt3dZ);
         this.projectiles.push({
           x: mx - 60,
           y: -20,
@@ -1251,7 +1465,7 @@ export class GameEngine {
         const tgt3dZ = inGuardStage && activeGuard ? activeGuard.z3d : (this.p2.z3d ?? 0);
         const ox3 = tgt3dX + Math.cos(angle) * 14;
         const oz3 = tgt3dZ + Math.sin(angle) * 14;
-        const oy3 = getArenaFloorHeight(tgt3dX, tgt3dZ) + 2.4;
+        const oy3 = this.floorY(tgt3dX, tgt3dZ) + 2.4;
         this.projectiles.push({
           x: tgt.x + 40 + Math.cos(angle) * 180,
           y: GROUND_Y - tgt.y - 80 + Math.sin(angle) * 180,
@@ -1343,8 +1557,9 @@ export class GameEngine {
     if (kDist <= 0.05) return;
     const destX = m.x3d + (kdx / kDist) * pushDist;
     const destZ = m.z3d + (kdz / kDist) * pushDist;
-    const push = resolveCoverCollision(destX, destZ, 1.15, 73.2);
-    const hitBoundary = Math.abs(destX) >= 72.8 || Math.abs(destZ) >= 72.8;
+    const boundLim = Math.max(20, this.boundLimit() - 0.8);
+    const push = this.resolveCol(destX, destZ, 1.15, boundLim);
+    const hitBoundary = Math.abs(destX) >= boundLim - 0.4 || Math.abs(destZ) >= boundLim - 0.4;
     const slammed = pushDist >= 4.2 && (push.collided || hitBoundary);
     m.x3d = push.x;
     m.z3d = push.z;
@@ -1353,7 +1568,7 @@ export class GameEngine {
       m.staggerT = Math.max(m.staggerT, 58);
       m.attackT = 0;
       m.castingT = 0;
-      const slamY = (m.y3d ?? getArenaFloorHeight(push.x, push.z)) + 1.8;
+      const slamY = (m.y3d ?? this.floorY(push.x, push.z)) + 1.8;
       Sound.wallSlam(push.x, push.z);
       this.impactEvents.push({
         x: push.x,
@@ -1464,7 +1679,7 @@ export class GameEngine {
 
     const px = this.p1.x3d ?? ((this.p1.x - 510) / 380) * 71;
     const pz = this.p1.z3d ?? ((this.p1.z || 0) / 380) * 71;
-    const py = getArenaFloorHeight(px, pz) + (this.p1.y || 0) * 0.10;
+    const py = this.floorY(px, pz) + (this.p1.y || 0) * 0.10;
     const yaw = ((this.p1 as any).yaw as number) ?? 0;
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
@@ -1489,7 +1704,7 @@ export class GameEngine {
         if (dist > reach) continue;
         const dot = dist > 0.05 ? (dx * fwdX + dz * fwdZ) / dist : 1;
         if (dot < 0.15 && dist > 1.75) continue;
-        if (!hasLineOfSight(px, pz, m.x3d, m.z3d)) continue;
+        if (!this.hasLos(px, pz, m.x3d, m.z3d)) continue;
 
         hitSomething = true;
         const sparkX = (px + m.x3d) * 0.5;
@@ -1578,7 +1793,7 @@ export class GameEngine {
         const dz = ez - pz;
         const dist = Math.hypot(dx, dz);
         const dot = dist > 0.05 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-        if (dist <= reach && (dot >= 0.15 || dist <= 1.75) && hasLineOfSight(px, pz, ex, ez)) {
+        if (dist <= reach && (dot >= 0.15 || dist <= 1.75) && this.hasLos(px, pz, ex, ez)) {
           hitSomething = true;
           const fx = this.p2.x + 40;
           const fy = GROUND_Y - this.p2.y - 80;
@@ -1622,8 +1837,9 @@ export class GameEngine {
           const effectiveKnock = cardGear.element === 'wind' ? knockDist * 1.2 : knockDist;
           const pDestX = ex + (dx / pushLen) * effectiveKnock;
           const pDestZ = ez + (dz / pushLen) * effectiveKnock;
-          const pushed = resolveCoverCollision(pDestX, pDestZ, 1.25, 73.2);
-          const hitBoundary = Math.abs(pDestX) >= 72.8 || Math.abs(pDestZ) >= 72.8;
+          const bLim = Math.max(20, this.boundLimit() - 0.8);
+          const pushed = this.resolveCol(pDestX, pDestZ, 1.25, bLim);
+          const hitBoundary = Math.abs(pDestX) >= bLim - 0.4 || Math.abs(pDestZ) >= bLim - 0.4;
           this.p2.x3d = pushed.x;
           this.p2.z3d = pushed.z;
           this.p2.x = 510 + (pushed.x / 71) * 380;
@@ -1634,7 +1850,7 @@ export class GameEngine {
             Sound.wallSlam(pushed.x, pushed.z);
             this.impactEvents.push({
               x: pushed.x,
-              y: getArenaFloorHeight(pushed.x, pushed.z) + 1.9,
+              y: this.floorY(pushed.x, pushed.z) + 1.9,
               z: pushed.z,
               color: '#d6d3d1',
               kind: 'wall_slam',
@@ -1660,7 +1876,7 @@ export class GameEngine {
         this.shakeAmt = Math.max(this.shakeAmt, isRiposte || isPower ? 6.5 : isBash ? 5.5 : 3.4);
       } else if (this.p1.onGround) {
         const stepDist = isPower || isRiposte ? 1.35 : 0.72;
-        const stepFwd = resolveCoverCollision(px + fwdX * stepDist, pz + fwdZ * stepDist, 1.15, 73.5);
+        const stepFwd = this.resolveCol(px + fwdX * stepDist, pz + fwdZ * stepDist, 1.15, this.boundLimit(), py);
         this.p1.x3d = stepFwd.x;
         this.p1.z3d = stepFwd.z;
         this.p1.x = 510 + (stepFwd.x / 71) * 380;
@@ -1715,7 +1931,7 @@ export class GameEngine {
       originZ3d = e3dZ;
       const p3dX = this.p1.x3d ?? ((this.p1.x - 510) / 380) * 71;
       const p3dZ = this.p1.z3d ?? ((this.p1.z || 0) / 380) * 71;
-      const eFloor = getArenaFloorHeight(e3dX, e3dZ);
+      const eFloor = this.floorY(e3dX, e3dZ);
       const speed3d = 0.94 * sp.spd * diff.projSpeedMult * (isCounter ? 1.1 : 1);
 
       const rawDist3d = Math.hypot(p3dX - e3dX, p3dZ - e3dZ);
@@ -1723,7 +1939,7 @@ export class GameEngine {
       const flightFrames = Math.min(34, rawDist3d / Math.max(0.4, speed3d));
       const leadX = p3dX + this.playerVx3d * flightFrames * diff.leadAim;
       const leadZ = p3dZ + this.playerVz3d * flightFrames * diff.leadAim;
-      const pFloor = getArenaFloorHeight(leadX, leadZ);
+      const pFloor = this.floorY(leadX, leadZ);
 
       let dx3d = leadX - e3dX;
       let dz3d = leadZ - e3dZ;
@@ -1861,7 +2077,7 @@ export class GameEngine {
   }
 
   public claimAltarGrimoire(): boolean {
-    if (!this.running || this.paused || !this.p1 || this.altarGrimoireClaimedThisBattle) return false;
+    if (!this.running || this.paused || !this.p1 || !hasStageAltar(this.castleStage) || this.altarGrimoireClaimedThisBattle) return false;
 
     this.altarGrimoireClaimedThisBattle = true;
     this.nearAltarGrimoire = false;
@@ -1976,7 +2192,7 @@ export class GameEngine {
     this.save.bag.scrolls[scrollId] = count - 1;
     const px = ((this.p1 as any).x3d as number) ?? -20;
     const pz = ((this.p1 as any).z3d as number) ?? 0;
-    const pFloor = getArenaFloorHeight(px, pz);
+    const pFloor = this.floorY(px, pz);
     const evo = this.playerEvo();
     const scrollInfo = getScrollInfo(scrollId);
     Sound.scrollCast(scrollId);
@@ -2057,7 +2273,7 @@ export class GameEngine {
         y: pFloor + 1.0,
         z: pz,
         color: '#fde047',
-        kind: 'portal',
+        kind: 'telegraph',
         radius: 9.0
       });
       this.spawnFloatingText(this.p1.x + 40, GROUND_Y - this.p1.y - 130, t('engScrollLightFloat'), '#fde047', 30);
@@ -2066,13 +2282,13 @@ export class GameEngine {
       for (let i = this.enemyMinions.length - 1; i >= 0; i--) {
         const m = this.enemyMinions[i];
         m.cd = Math.max(m.cd, 80);
-        const mFloor = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
+        const mFloor = m.y3d ?? this.floorY(m.x3d, m.z3d);
         this.impactEvents.push({
           x: m.x3d,
           y: mFloor + 1.2,
           z: m.z3d,
           color: '#fde047',
-          kind: 'portal',
+          kind: 'telegraph',
           radius: 4.2
         });
         this.applyMinionDamage(m, dmgBase, {
@@ -2087,10 +2303,10 @@ export class GameEngine {
         this.p2.shocked = Math.max(this.p2.shocked || 0, 180);
         this.impactEvents.push({
           x: ex,
-          y: getArenaFloorHeight(ex, ez) + 1.5,
+          y: this.floorY(ex, ez) + 1.5,
           z: ez,
           color: '#fde047',
-          kind: 'portal',
+          kind: 'telegraph',
           radius: 5.5
         });
         this.dealDamageToEnemy(dmgBase, this.p2.x + 40, GROUND_Y - this.p2.y - 80, false);
@@ -2106,7 +2322,7 @@ export class GameEngine {
         y: pFloor + 1.1,
         z: pz,
         color: '#a855f7',
-        kind: 'portal',
+        kind: 'telegraph',
         radius: 8.5
       });
       this.spawnFloatingText(this.p1.x + 40, GROUND_Y - this.p1.y - 130, t('engScrollNecroFloat', { heal: healAmt }), '#c084fc', 30);
@@ -2114,13 +2330,13 @@ export class GameEngine {
 
       for (let i = this.enemyMinions.length - 1; i >= 0; i--) {
         const m = this.enemyMinions[i];
-        const mFloor = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
+        const mFloor = m.y3d ?? this.floorY(m.x3d, m.z3d);
         this.impactEvents.push({
           x: m.x3d,
           y: mFloor + 1.1,
           z: m.z3d,
           color: '#a855f7',
-          kind: 'portal',
+          kind: 'telegraph',
           radius: 3.8
         });
         this.applyMinionDamage(m, dmgBase, {
@@ -2134,10 +2350,10 @@ export class GameEngine {
         const ez = ((this.p2 as any).z3d as number) ?? 0;
         this.impactEvents.push({
           x: ex,
-          y: getArenaFloorHeight(ex, ez) + 1.4,
+          y: this.floorY(ex, ez) + 1.4,
           z: ez,
           color: '#a855f7',
-          kind: 'portal',
+          kind: 'telegraph',
           radius: 5.0
         });
         this.dealDamageToEnemy(dmgBase, this.p2.x + 40, GROUND_Y - this.p2.y - 80, false);
@@ -2152,7 +2368,7 @@ export class GameEngine {
 
   public selectSpell(el: string) {
     if (!SPELLS[el]) return;
-    if (!this.save.unlocked.spells[el] && (el === 'fire' || el === 'ice' || el === 'lightning')) {
+    if (!this.save.unlocked.spells[el] && (el === 'fire' || el === 'ice')) {
       this.save.unlocked.spells[el] = true;
     }
     if (!this.save.unlocked.spells[el]) return;
@@ -2164,8 +2380,8 @@ export class GameEngine {
   }
 
   public cycleSpell(dir: number) {
-    // Ensure core 3 spells are always in rotation
-    ['fire', 'ice', 'lightning'].forEach(k => {
+    // Ensure basic starter spells (Fire & Ice) are always in rotation
+    ['fire', 'ice'].forEach(k => {
       if (!this.save.unlocked.spells[k]) this.save.unlocked.spells[k] = true;
     });
     const list = Object.keys(SPELLS).filter(k => this.save.unlocked.spells[k]);
@@ -2353,7 +2569,7 @@ export class GameEngine {
               const hz = ((this.p1 as any).z3d as number) ?? 0;
               this.impactEvents.push({
                 x: hx,
-                y: getArenaFloorHeight(hx, hz) + 0.8,
+                y: this.floorY(hx, hz) + 0.8,
                 z: hz,
                 color: '#4ade80',
                 kind: 'heal_tick',
@@ -2419,7 +2635,7 @@ export class GameEngine {
     }
 
     const p1Floor2d = this.is3DMode
-      ? getArenaFloorHeight(((this.p1 as any).x3d as number) ?? -20, ((this.p1 as any).z3d as number) ?? 0) / 0.10
+      ? this.floorY(((this.p1 as any).x3d as number) ?? 0, ((this.p1 as any).z3d as number) ?? 56) / 0.10
       : 0;
 
     // Jumping & Stepped Altar Floor Physics - player
@@ -2473,19 +2689,22 @@ export class GameEngine {
         Sound.land();
       }
     } else {
-      // Smooth stair climb/descend across central altar tiers
+      // Smooth stair/ramp climb & true gravity drop off high balconies/ledges
       const dyStep = p1Floor2d - this.p1.y;
-      if (Math.abs(dyStep) < 0.15) {
+      if (dyStep < -12) {
+        this.p1.onGround = false;
+        this.p1.vy = -1.6;
+      } else if (Math.abs(dyStep) < 0.15) {
         this.p1.y = p1Floor2d;
       } else if (dyStep > 0) {
-        this.p1.y += dyStep * 0.42;
+        this.p1.y += dyStep * 0.44;
       } else {
-        this.p1.y = Math.max(p1Floor2d, this.p1.y - 2.2);
+        this.p1.y = Math.max(p1Floor2d, this.p1.y - 2.4);
       }
     }
 
     const p2Floor2d = this.is3DMode
-      ? getArenaFloorHeight(((this.p2 as any).x3d as number) ?? 26, ((this.p2 as any).z3d as number) ?? 0) / 0.08
+      ? this.floorY(((this.p2 as any).x3d as number) ?? 26, ((this.p2 as any).z3d as number) ?? 0) / 0.08
       : 0;
 
     // Jumping & Stepped Altar Physics - enemy
@@ -2566,7 +2785,7 @@ export class GameEngine {
               const hz = ((this.p1 as any).z3d as number) ?? 0;
               this.impactEvents.push({
                 x: hx,
-                y: getArenaFloorHeight(hx, hz) + 0.8,
+                y: this.floorY(hx, hz) + 0.8,
                 z: hz,
                 color: '#4ade80',
                 kind: 'heal_tick',
@@ -2633,7 +2852,7 @@ export class GameEngine {
       const px = ((this.p1 as any).x3d as number) ?? -20;
       const pz = ((this.p1 as any).z3d as number) ?? 0;
 
-      const curZone = getZoneAt(px, pz);
+      const curZone = getZoneAt(px, pz, this.castleStage);
       if (curZone.id !== this.activeZoneId) {
         this.activeZoneId = curZone.id;
         if (curZone.id === 'water') {
@@ -2641,7 +2860,9 @@ export class GameEngine {
         }
         this.onStateChange?.();
       }
-      if (curZone.isWater && this.p1.hp > 0) {
+      const inHealingWater =
+        this.castleStage >= 5 && (curZone.isWater || isPointInFreeWorldRiver(px, pz));
+      if (inHealingWater && this.p1.hp > 0) {
         this.waterHealTick++;
         if (this.waterHealTick >= 26) {
           this.waterHealTick = 0;
@@ -2652,7 +2873,7 @@ export class GameEngine {
           if (needHeal) {
             this.impactEvents.push({
               x: px,
-              y: getArenaFloorHeight(px, pz) + 0.35,
+              y: this.floorY(px, pz) + 0.35,
               z: pz,
               color: '#38bdf8',
               kind: 'water_heal',
@@ -2667,12 +2888,14 @@ export class GameEngine {
       for (let i = this.groundDrops.length - 1; i >= 0; i--) {
         const dr = this.groundDrops[i];
         dr.age = (dr.age || 0) + dt;
-        if (Math.hypot(dr.x - px, dr.z - pz) <= 2.2) {
+        const stillFlying = (dr.popHeight || 0) > 0 && (dr.age || 0) < 0.72;
+        if (!stillFlying && Math.hypot(dr.x - px, dr.z - pz) <= 2.35) {
           this.collectGroundDrop(dr);
         }
       }
 
       const near =
+        hasStageAltar(this.castleStage) &&
         !this.altarGrimoireClaimedThisBattle &&
         this.winner === null &&
         Math.hypot(px - ARENA_ALTAR_LECTERN.x, pz - ARENA_ALTAR_LECTERN.z) <= ARENA_ALTAR_LECTERN.interactRadius;
@@ -2680,16 +2903,15 @@ export class GameEngine {
         this.nearAltarGrimoire = near;
         this.onStateChange?.();
       }
+      this.revealExploredAround(px, pz);
       this.updateLootableInteractables(px, pz);
     }
 
     const isNight = TIME_OF_DAY_MODIFIERS[this.save.timeOfDay || 'day'].isNight;
     this.critters.update(isNight);
 
-    this.chestTimer--;
-    if (this.chestTimer <= 0 && this.loot.length < 3) {
-      this.spawnChest();
-      this.chestTimer = 320 + Math.random() * 220;
+    if (this.loot.length > 0) {
+      this.loot.length = 0;
     }
 
     this.dropCooldown--;
@@ -2840,7 +3062,7 @@ export class GameEngine {
         ai.repulseCd = Math.max(170, Math.round(250 / tactics.aiSpeed));
         ai.shieldPressure = 0;
         ai.blocking = false;
-        const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1);
+        const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1, this.castleStage, this.openedSecretIds);
         if (cov) {
           ai.coverTarget = cov;
           ai.aiTacticState = 'seeking_cover';
@@ -2861,7 +3083,7 @@ export class GameEngine {
         ai.aiTacticState !== 'healing' &&
         ai.aiTacticState !== 'in_cover'
       ) {
-        const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1);
+        const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1, this.castleStage, this.openedSecretIds);
         if (cov) {
           ai.coverTarget = cov;
           ai.aiTacticState = 'seeking_cover';
@@ -2880,7 +3102,7 @@ export class GameEngine {
         ai.tacticCd = Math.max(120, Math.round((190 + Math.random() * 140) / tactics.aiSpeed));
         const rollTac = Math.random();
         if (rollTac < 0.38) {
-          const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1);
+          const cov = findBestCoverPoint(ex, ez, px, pz, (ai.aiManeuver as 1 | -1) || 1, this.castleStage, this.openedSecretIds);
           if (cov) {
             ai.coverTarget = cov;
             ai.aiTacticState = 'seeking_cover';
@@ -3014,7 +3236,7 @@ export class GameEngine {
           if ((ai.healChannelT || 0) % 24 === 0) {
             this.impactEvents.push({
               x: ex,
-              y: getArenaFloorHeight(ex, ez) + 0.6,
+              y: this.floorY(ex, ez) + 0.6,
               z: ez,
               color: '#4ade80',
               kind: 'heal_tick',
@@ -3069,7 +3291,7 @@ export class GameEngine {
         const cDx = cx - ex;
         const cDz = cz - ez;
         const cDist = Math.hypot(cDx, cDz);
-        const losBlocked = !hasLineOfSight(ex, ez, px, pz);
+        const losBlocked = !this.hasLos(ex, ez, px, pz);
 
         if (cDist < 2.8 || (losBlocked && dist3d > 14)) {
           if ((ai.healChargesLeft || 0) > 0 && hpPct < 0.72) {
@@ -3167,14 +3389,15 @@ export class GameEngine {
         moving = true;
       }
 
-      const resolved = resolveCoverCollision(nextX, nextZ, 1.25, 73.5);
+      const aiWorldY = this.floorY(ex, ez);
+      const resolved = this.resolveCol(nextX, nextZ, 1.25, this.boundLimit(), aiWorldY);
       if (resolved.collided && (ai.dodgeT || 0) <= 0) {
         if (ai.aiTacticState === 'seeking_cover' && ai.coverTarget) {
           // Steer smoothly around pillar obstacle
           const sideSign = ai.aiManeuver || 1;
           const steerX = ex + (-dirZ * sideSign) * 0.24;
           const steerZ = ez + (dirX * sideSign) * 0.24;
-          const steered = resolveCoverCollision(steerX, steerZ, 1.25, 73.5);
+          const steered = this.resolveCol(steerX, steerZ, 1.25, this.boundLimit(), aiWorldY);
           ai.x3d = steered.x;
           ai.z3d = steered.z;
         } else {
@@ -3203,7 +3426,7 @@ export class GameEngine {
         ai.aiTacticState !== 'in_cover' &&
         (ai.precastTelegraphT || 0) <= 0;
 
-      if (canShoot && hasLineOfSight(ai.x3d ?? ex, ai.z3d ?? ez, px, pz)) {
+      if (canShoot && this.hasLos(ai.x3d ?? ex, ai.z3d ?? ez, px, pz)) {
         const castChance = (dist3d < 26 ? 0.06 : 0.04) * shotMult * tactics.aiSpeed * charmFactor * (playerOpenForPunish ? 1.65 : 1);
         if (Math.random() < castChance) {
           ai.cd = Math.max(22, (ai.cdMax + Math.random() * 18) / Math.max(0.4, tactics.aiSpeed * (phase === 'desperate' ? 1.25 : 1)));
@@ -3318,8 +3541,8 @@ export class GameEngine {
       if (
         p.x < -180 ||
         p.x > CANVAS_W + 180 ||
-        (p.z && Math.abs(p.z) > 400) ||
-        (p.pos3d && Math.hypot(p.pos3d.x, p.pos3d.z) > 85) ||
+        (p.z && Math.abs(p.z) > 650) ||
+        (p.pos3d && Math.max(Math.abs(p.pos3d.x), Math.abs(p.pos3d.z)) > this.boundLimit() + 10) ||
         p.life <= 0
       ) {
         this.projectiles.splice(i, 1);
@@ -3335,7 +3558,7 @@ export class GameEngine {
         let hitBarrel = false;
         for (const barrel of this.explosiveBarrels) {
           if (barrel.destroyed) continue;
-          const bFloor = getArenaFloorHeight(barrel.x, barrel.z);
+          const bFloor = this.floorY(barrel.x, barrel.z);
           if (
             Math.hypot(cur3dX - barrel.x, cur3dZ - barrel.z) <= barrel.radius + 0.85 &&
             Math.abs(cur3dY - (bFloor + 1.4)) < 2.6
@@ -3350,7 +3573,7 @@ export class GameEngine {
           continue;
         }
 
-        const coverHit = checkProjectileSegmentCoverHit(
+        const coverHit = this.checkProjCover(
           prev3dX,
           prev3dY,
           prev3dZ,
@@ -3387,7 +3610,7 @@ export class GameEngine {
         const targetCenterY = GROUND_Y - tgt.y - 100;
         const ex3d = tgt.x3d ?? ((tgt.x - 510) / 380) * 71;
         const ez3d = tgt.z3d ?? ((tgt.z || 0) / 380) * 71;
-        const eFloor = getArenaFloorHeight(ex3d, ez3d);
+        const eFloor = this.floorY(ex3d, ez3d);
         const eY3d = Math.max(eFloor, (tgt.y || 0) * 0.08);
         const isHit = this.is3DMode
           ? Math.hypot(cur3dX - ex3d, cur3dZ - ez3d) < 2.4 && cur3dY >= eY3d - 0.5 && cur3dY <= eY3d + 4.3
@@ -3431,7 +3654,7 @@ export class GameEngine {
           const hitKey = `sk_${m.id}`;
           if (p.hitEntities && p.hitEntities.has(hitKey)) continue;
           const pz = p.z || 0;
-          const mFloor = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
+          const mFloor = m.y3d ?? this.floorY(m.x3d, m.z3d);
           const isMinionHit = this.is3DMode
             ? (p.pos3d
                 ? Math.hypot(p.pos3d.x - m.x3d, p.pos3d.z - m.z3d) < 2.8 && Math.abs(p.pos3d.y - (mFloor + 2.2)) < 3.4
@@ -3476,14 +3699,14 @@ export class GameEngine {
         const hitHeight = isDuck ? 55 : 120;
         const px3d = tgt.x3d ?? ((tgt.x - 510) / 380) * 71;
         const pz3d = tgt.z3d ?? ((tgt.z || 0) / 380) * 71;
-        const pFloor3d = getArenaFloorHeight(px3d, pz3d);
+        const pFloor3d = this.floorY(px3d, pz3d);
         const pBaseY3d = Math.max(pFloor3d, (tgt.y || 0) * 0.10);
 
         const isBlockHit = this.is3DMode
           ? Math.hypot(cur3dX - px3d, cur3dZ - pz3d) <= 1.95 &&
             cur3dY >= pBaseY3d - 0.5 &&
             cur3dY <= pBaseY3d + 4.1 &&
-            hasLineOfSight(prev3dX, prev3dZ, px3d, pz3d)
+            this.hasLos(prev3dX, prev3dZ, px3d, pz3d)
           : Math.abs(p.x - (tgt.x + 40)) < 90 && Math.abs(p.y - (GROUND_Y - tgt.y - 100)) < 150;
 
         if (tgt.blocking && isBlockHit) {
@@ -3565,7 +3788,7 @@ export class GameEngine {
           ? Math.hypot(cur3dX - px3d, cur3dZ - pz3d) <= 1.35 &&
             cur3dY >= pBaseY3d - 0.35 &&
             cur3dY <= pBaseY3d + (isDuck ? 2.1 : 3.85) &&
-            hasLineOfSight(prev3dX, prev3dZ, px3d, pz3d)
+            this.hasLos(prev3dX, prev3dZ, px3d, pz3d)
           : Math.abs(p.x - (tgt.x + 40)) < 55 && Math.abs(p.y - targetCenterY) < hitHeight;
 
         if (isPlayerHit) {
@@ -3906,8 +4129,8 @@ export class GameEngine {
     p.originZ3d = srcZ3d;
     const px = this.p1.x3d ?? -20;
     const pz = this.p1.z3d ?? 0;
-    const py = getArenaFloorHeight(px, pz) + 2.3;
-    const sy = getArenaFloorHeight(srcX3d, srcZ3d) + 2.4;
+    const py = this.floorY(px, pz) + 2.3;
+    const sy = this.floorY(srcX3d, srcZ3d) + 2.4;
 
     if (p.pos3d && p.vel3d) {
       const dx = px - srcX3d;
@@ -3956,7 +4179,7 @@ export class GameEngine {
       const ez = this.p2.z3d ?? 0;
       this.impactEvents.push({
         x: ex,
-        y: getArenaFloorHeight(ex, ez) + 1.2,
+        y: this.floorY(ex, ez) + 1.2,
         z: ez,
         color: '#f43f5e',
         kind: 'heal_break',
@@ -3994,7 +4217,7 @@ export class GameEngine {
           const ez = this.p2.z3d ?? 0;
           this.impactEvents.push({
             x: ex,
-            y: getArenaFloorHeight(ex, ez) + 1.5,
+            y: this.floorY(ex, ez) + 1.5,
             z: ez,
             color: '#f97316',
             kind: 'telegraph',
@@ -4063,7 +4286,7 @@ export class GameEngine {
             const ez = this.p2.z3d ?? 0;
             const px = this.p1.x3d ?? -20;
             const pz = this.p1.z3d ?? 0;
-            if (this.is3DMode && !hasLineOfSight(ex, ez, px, pz)) return;
+            if (this.is3DMode && !this.hasLos(ex, ez, px, pz)) return;
             const d3 = Math.hypot(px - ex, pz - ez) || 1;
             const spd3 = 0.88;
             const angleOff = (i - 1.5) * 0.16;
@@ -4071,8 +4294,8 @@ export class GameEngine {
             const s = Math.sin(angleOff);
             const dxN = ((px - ex) / d3) * c - ((pz - ez) / d3) * s;
             const dzN = ((px - ex) / d3) * s + ((pz - ez) / d3) * c;
-            const startY3 = getArenaFloorHeight(ex, ez) + 3.2;
-            const tgtY3 = Math.max(getArenaFloorHeight(px, pz), (this.p1.y || 0) * 0.10) + 3.55;
+            const startY3 = this.floorY(ex, ez) + 3.2;
+            const tgtY3 = Math.max(this.floorY(px, pz), (this.p1.y || 0) * 0.10) + 3.55;
             const dyN = (tgtY3 - startY3) / Math.max(1, d3);
             const lenN = Math.hypot(dxN, dyN, dzN) || 1;
             this.projectiles.push({
@@ -4106,7 +4329,7 @@ export class GameEngine {
             const ez = this.p2.z3d ?? 0;
             const px = this.p1.x3d ?? -20;
             const pz = this.p1.z3d ?? 0;
-            if (this.is3DMode && !hasLineOfSight(ex, ez, px, pz)) return;
+            if (this.is3DMode && !this.hasLos(ex, ez, px, pz)) return;
             const d3 = Math.hypot(px - ex, pz - ez) || 1;
             const spd3 = 0.84;
             const angleOff = (i - 1) * 0.18;
@@ -4114,8 +4337,8 @@ export class GameEngine {
             const s = Math.sin(angleOff);
             const dxN = ((px - ex) / d3) * c - ((pz - ez) / d3) * s;
             const dzN = ((px - ex) / d3) * s + ((pz - ez) / d3) * c;
-            const startY3 = getArenaFloorHeight(ex, ez) + 3.2;
-            const tgtY3 = Math.max(getArenaFloorHeight(px, pz), (this.p1.y || 0) * 0.10) + 3.55;
+            const startY3 = this.floorY(ex, ez) + 3.2;
+            const tgtY3 = Math.max(this.floorY(px, pz), (this.p1.y || 0) * 0.10) + 3.55;
             const dyN = (tgtY3 - startY3) / Math.max(1, d3);
             const lenN = Math.hypot(dxN, dyN, dzN) || 1;
             this.projectiles.push({
@@ -4158,42 +4381,44 @@ export class GameEngine {
     this.checkWin();
   }
 
-  private pickSummonPortal(): SummonPortalDef {
-    const px = ((this.p1 as any)?.x3d as number) ?? -20;
-    const pz = ((this.p1 as any)?.z3d as number) ?? 0;
-    const baseYaw = ((this.p1 as any)?.yaw as number) ?? 0;
+  private pickUndeadSpawn(): UndeadSpawnDef {
+    const spDef = getPlayerSpawnPos(this.castleStage);
+    const px = ((this.p1 as any)?.x3d as number) ?? spDef.x;
+    const pz = ((this.p1 as any)?.z3d as number) ?? spDef.z;
+    const baseYaw = ((this.p1 as any)?.yaw as number) ?? Math.PI * 0.5;
     const lookX = Math.sin(baseYaw);
     const lookZ = Math.cos(baseYaw);
 
-    const candidates = ARENA_SUMMON_PORTALS.map((portal) => {
-      const dx = portal.x - px;
-      const dz = portal.z - pz;
+    const candidates = getStageUndeadSpawns(this.castleStage).map((sp) => {
+      const dx = sp.x - px;
+      const dz = sp.z - pz;
       const dist = Math.hypot(dx, dz) || 1;
       const dot = (dx / dist) * lookX + (dz / dist) * lookZ;
-      return { portal, dist, dot };
+      return { sp, dist, dot };
     });
 
-    const preferred = candidates.filter((c) => c.dist >= 22 && c.dot > -0.25);
-    const fallback = candidates.filter((c) => c.dist >= 18);
+    const preferred = candidates.filter((c) => c.dist >= 18 && c.dot > -0.35);
+    const fallback = candidates.filter((c) => c.dist >= 14);
     const pool = preferred.length > 0 ? preferred : (fallback.length > 0 ? fallback : candidates);
-    return pool[Math.floor(Math.random() * pool.length)].portal;
+    return pool[Math.floor(Math.random() * pool.length)].sp;
   }
 
   private pickFlankSpawnPos(minDist = 23, maxDist = 33): { x: number; z: number } {
-    const px = ((this.p1 as any)?.x3d as number) ?? -20;
-    const pz = ((this.p1 as any)?.z3d as number) ?? 0;
-    const baseYaw = ((this.p1 as any)?.yaw as number) ?? 0;
+    const px = ((this.p1 as any)?.x3d as number) ?? -140;
+    const pz = ((this.p1 as any)?.z3d as number) ?? 110;
+    const baseYaw = ((this.p1 as any)?.yaw as number) ?? Math.PI * 0.48;
     const flankOffsets = [0, 0.75, -0.75, 1.35, -1.35, 2.0, -2.0, Math.PI];
     const pickedBias = flankOffsets[Math.floor(Math.random() * 5)] + (Math.random() - 0.5) * 0.6;
     const angle = baseYaw + pickedBias;
-    const dist = minDist + Math.random() * (maxDist - minDist);
-    let sx = Math.max(-62, Math.min(62, px + Math.sin(angle) * dist));
-    let sz = Math.max(-62, Math.min(62, pz + Math.cos(angle) * dist));
+    const maxSafe = Math.max(24, this.boundLimit() - 6);
+    const dist = Math.min(maxSafe, minDist + Math.random() * (maxDist - minDist));
+    let sx = Math.max(-maxSafe, Math.min(maxSafe, px + Math.sin(angle) * dist));
+    let sz = Math.max(-maxSafe, Math.min(maxSafe, pz + Math.cos(angle) * dist));
     if (Math.hypot(sx - px, sz - pz) < minDist - 4) {
-      sx = px < 0 ? Math.min(58, px + dist) : Math.max(-58, px - dist);
-      sz = pz < 0 ? Math.min(58, pz + dist * 0.5) : Math.max(-58, pz - dist * 0.5);
+      sx = px < 0 ? Math.min(maxSafe - 2, px + dist) : Math.max(-(maxSafe - 2), px - dist);
+      sz = pz < 0 ? Math.min(maxSafe - 2, pz + dist * 0.5) : Math.max(-(maxSafe - 2), pz - dist * 0.5);
     }
-    const clean = resolveCoverCollision(sx, sz, 1.4, 65);
+    const clean = this.resolveCol(sx, sz, 1.4, maxSafe, this.floorY(px, pz));
     return { x: clean.x, z: clean.z };
   }
 
@@ -4205,13 +4430,13 @@ export class GameEngine {
     this.p2.waitingInAmbush = false;
     this.p2.threatT = 54;
 
-    const pos = this.pickFlankSpawnPos(26, 35);
+    const pos = this.pickFlankSpawnPos(24, 34);
     (this.p2 as any).x3d = pos.x;
     (this.p2 as any).z3d = pos.z;
     this.p2.x = 510 + (pos.x / 71) * 380;
     this.p2.z = (pos.z / 71) * 380;
-    this.p2.y = getArenaFloorHeight(pos.x, pos.z) / 0.08;
-    const px = ((this.p1 as any)?.x3d as number) ?? -20;
+    this.p2.y = this.floorY(pos.x, pos.z) / 0.08;
+    const px = ((this.p1 as any)?.x3d as number) ?? -140;
     this.p2.facing = px >= pos.x ? 1 : -1;
 
     this.spawnParticles(this.p2.x, GROUND_Y - 90, 32, {
@@ -4229,7 +4454,7 @@ export class GameEngine {
       this.onKillFeed?.(t('engBossEntersFeed', { name: boss }), '#dc2626');
       this.spawnFloatingText(this.p2.x, GROUND_Y - 140, '⚔ ' + boss, '#dc2626', 32);
     } else {
-      Sound.portalEnter();
+      Sound.tombAwaken();
       this.onKillFeed?.(t('engEnemyEntersFeed', { name: this.currentEnemyTypeName }), '#f472b6');
       this.spawnFloatingText(this.p2.x, GROUND_Y - 140, '🧙 ' + this.currentEnemyTypeName, '#f472b6', 28);
     }
@@ -4240,52 +4465,68 @@ export class GameEngine {
     return getCatalogSkeletonLabel(type);
   }
 
-  private buildGuardQueue(isBoss: boolean): SkeletonVariant[] {
-    const count = isBoss ? 6 : (Math.random() < 0.5 ? 4 : 5);
-    const allVariants: SkeletonVariant[] = [
+  private buildGuardQueue(_isBoss: boolean): SkeletonVariant[] {
+    if (this.castleStage === 1) {
+      return ['skeleton_warrior', 'skeleton_guard', 'skeleton_crossbow'];
+    }
+    if (this.castleStage === 2) {
+      return ['skeleton_guard', 'skeleton_crossbow', 'skeleton_warrior', 'skeleton_berserker'];
+    }
+    if (this.castleStage === 3) {
+      return ['skeleton_berserker', 'skeleton_guard', 'skeleton_crossbow', 'skeleton_mage', 'skeleton_warrior'];
+    }
+    // Stage 4 Grand Throne Hall: 5 elite skeleton guardians with shuffled wave order
+    const pool: SkeletonVariant[] = [
       'skeleton_warrior',
       'skeleton_guard',
       'skeleton_crossbow',
       'skeleton_berserker',
       'skeleton_mage'
     ];
-    const starters: SkeletonVariant[] = ['skeleton_warrior', 'skeleton_guard'];
-    const queue: SkeletonVariant[] = [starters[Math.floor(Math.random() * starters.length)]];
-
-    // Ensure rich variety across the remaining slots without immediate duplicates
-    const remainingPool = [...allVariants].filter(v => v !== queue[0]);
-    for (let i = 1; i < count; i++) {
-      const prev = queue[i - 1];
-      let choices = remainingPool.filter(v => v !== prev);
-      if (choices.length === 0) {
-        choices = allVariants.filter(v => v !== prev);
-      }
-      const pick = choices[Math.floor(Math.random() * choices.length)];
-      queue.push(pick);
-      const rmIdx = remainingPool.indexOf(pick);
-      if (rmIdx !== -1) remainingPool.splice(rmIdx, 1);
+    const openerIdx = Math.random() < 0.5 ? 0 : 1;
+    const opener = pool.splice(openerIdx, 1)[0];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
     }
-    return queue;
+    return [opener, ...pool];
   }
 
   public spawnSkeletonMinion(
     x3d?: number,
     z3d?: number,
     type: SkeletonVariant = 'skeleton_warrior',
-    initialState: 'warning' | 'circling' = 'warning'
+    initialState: 'warning' | 'circling' = 'warning',
+    spawnDef?: UndeadSpawnDef
   ) {
-    if (this.enemyMinions.length >= 3) return;
-    const fallback = this.pickSummonPortal();
-    const rawSx = x3d ?? fallback.x;
-    const rawSz = z3d ?? fallback.z;
-    const cleanPos = resolveCoverCollision(rawSx, rawSz, 1.25);
-    const sx = cleanPos.x;
-    const sz = cleanPos.z;
-    const sy3d = getArenaFloorHeight(sx, sz);
-    const px = ((this.p1 as any)?.x3d as number) ?? -20;
-    const pz = ((this.p1 as any)?.z3d as number) ?? 0;
+    if (this.enemyMinions.length >= 3 || this.castleStage >= 5) return;
+    const fallback = spawnDef || this.pickUndeadSpawn();
+    const ox = x3d ?? fallback.x;
+    const oz = z3d ?? fallback.z;
+    const spDef = getPlayerSpawnPos(this.castleStage);
+    const px = ((this.p1 as any)?.x3d as number) ?? spDef.x;
+    const pz = ((this.p1 as any)?.z3d as number) ?? spDef.z;
+
+    let dirX = fallback.dirX;
+    let dirZ = fallback.dirZ;
+    let sourceKind: 'tomb' | 'rubble' = fallback.kind;
+    if (!spawnDef && x3d !== undefined && z3d !== undefined) {
+      sourceKind = 'rubble';
+      const dLen = Math.hypot(px - ox, pz - oz) || 1;
+      dirX = (px - ox) / dLen;
+      dirZ = (pz - oz) / dLen;
+    }
+
+    const stepOutDist = sourceKind === 'tomb' ? 4.4 : 4.2;
+    const cleanTarget = this.resolveCol(ox + dirX * stepOutDist, oz + dirZ * stepOutDist, 1.25);
+    const sx = sourceKind === 'tomb' ? ox : ox - dirX * 0.6;
+    const sz = sourceKind === 'tomb' ? oz : oz - dirZ * 0.6;
+    const sy3d = this.floorY(cleanTarget.x, cleanTarget.z);
+
     const evo = this.enemyEvoLvl();
     const diff = this.getDiffTactics();
+    const stageScale =
+      this.castleStage === 1 ? 0.58 : this.castleStage === 2 ? 0.80 : this.castleStage === 3 ? 1.00 : 1.22;
 
     let hpMult = 1.0;
     let dmgMult = 1.0;
@@ -4337,12 +4578,15 @@ export class GameEngine {
     }
 
     const wandPowerScale = Math.max(1, this.wandDamage(this.save.activeWand) / 10);
-    const baseSkelHp = (95 + evo * 24) * (0.75 + 0.45 * wandPowerScale);
+    const baseSkelHp = (95 + evo * 24) * (0.75 + 0.45 * wandPowerScale) * stageScale;
     const maxHp = Math.round(baseSkelHp * hpMult * (diff.hpMult || 1));
     const maxGuardHp = Math.max(40, Math.round(maxHp * 0.52 * guardMult));
-    const dmg = Math.max(3, Math.round((6 + evo * 2) * dmgMult * (diff.dmgMult || 1)));
+    const stageDmgScale =
+      this.castleStage === 1 ? 0.62 : this.castleStage === 2 ? 0.82 : this.castleStage === 3 ? 0.98 : 1.14;
+    const dmg = Math.max(3, Math.round((6 + evo * 2) * dmgMult * (diff.dmgMult || 1) * stageDmgScale));
     const sx2d = 510 + (sx / 71) * 380;
     const sz2d = (sz / 71) * 380;
+    const emergeTicks = 80;
 
     this.enemyMinions.push({
       id: this.nextMinionId++,
@@ -4353,7 +4597,7 @@ export class GameEngine {
       z: sz2d,
       x3d: sx,
       z3d: sz,
-      yaw: Math.atan2(px - sx, pz - sz),
+      yaw: Math.atan2(dirX, dirZ),
       hp: maxHp,
       maxHp,
       dmg,
@@ -4405,12 +4649,23 @@ export class GameEngine {
       tacticCd: 95 + Math.floor(Math.random() * 130),
       retreatT: 0,
       peekTimer: 0,
-      doubleDodgeLeft: 1
+      doubleDodgeLeft: 1,
+      spawnEmergenceT: emergeTicks,
+      spawnEmergenceMaxT: emergeTicks,
+      spawnSourceKind: sourceKind,
+      spawnOriginX: sx,
+      spawnOriginZ: sz,
+      spawnDirX: cleanTarget.x - sx,
+      spawnDirZ: cleanTarget.z - sz
     });
 
     const label = this.getSkeletonLabel(type);
     this.activeGuardName = label;
-    Sound.gateOpen();
+    if (sourceKind === 'tomb') {
+      Sound.tombAwaken();
+    } else {
+      Sound.rubbleCrumble();
+    }
     const spawnColor =
       type === 'skeleton_berserker' ? '#ef4444'
       : type === 'skeleton_crossbow' ? '#38bdf8'
@@ -4440,7 +4695,7 @@ export class GameEngine {
     const px = this.p1.x3d ?? -20;
     const pz = this.p1.z3d ?? 0;
 
-    const mFloor = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
+    const mFloor = m.y3d ?? this.floorY(m.x3d, m.z3d);
     const ox = m.x3d + Math.sin(m.yaw) * 1.4;
     const oy = mFloor + 3.15;
     const oz = m.z3d + Math.cos(m.yaw) * 1.4;
@@ -4452,7 +4707,7 @@ export class GameEngine {
     const flightFrames = Math.min(30, rawDist / Math.max(0.4, speed3d));
     const tx = px + this.playerVx3d * flightFrames * tactics.leadAim;
     const tz = pz + this.playerVz3d * flightFrames * tactics.leadAim;
-    const pFloor = getArenaFloorHeight(tx, tz);
+    const pFloor = this.floorY(tx, tz);
     const py = Math.max(pFloor, (this.p1.y || 0) * 0.10) + 3.55;
 
     let dx = tx - ox;
@@ -4525,7 +4780,7 @@ export class GameEngine {
       this.spawnFloatingText(fx, fy - 48, t('engCounterShotChargeFloat'), '#38bdf8', 20);
       this.impactEvents.push({
         x: m.x3d,
-        y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 2.5,
+        y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 2.5,
         z: m.z3d,
         color: '#38bdf8',
         kind: 'telegraph',
@@ -4538,10 +4793,10 @@ export class GameEngine {
       const dz = pz - m.z3d;
       const dist = Math.hypot(dx, dz) || 1;
       const pY3d = (this.p1.y || 0) * 0.10;
-      const mY3d = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
+      const mY3d = m.y3d ?? this.floorY(m.x3d, m.z3d);
       const dy3d = Math.abs(pY3d - mY3d);
 
-      if (dist <= 2.15 && dy3d <= 2.4 && hasLineOfSight(m.x3d, m.z3d, px, pz)) {
+      if (dist <= 2.15 && dy3d <= 2.4 && this.hasLos(m.x3d, m.z3d, px, pz)) {
         // Point-blank blade contact: perform fast close counter-strike
         m.lungeVx = (dx / dist) * 0.25;
         m.lungeVz = (dz / dist) * 0.25;
@@ -4597,7 +4852,7 @@ export class GameEngine {
       this.spawnFloatingText(fx, fy - 58, t('engHealBrokenFloat'), '#ef4444', 22);
       this.impactEvents.push({
         x: m.x3d,
-        y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 2.2,
+        y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 2.2,
         z: m.z3d,
         color: '#ef4444',
         kind: 'heal_break',
@@ -4627,7 +4882,7 @@ export class GameEngine {
         Sound.steelOnShield(true, m.x3d, m.z3d);
         this.impactEvents.push({
           x: m.x3d,
-          y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 2.1,
+          y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 2.1,
           z: m.z3d,
           color: '#fbbf24',
           kind: 'melee_clash',
@@ -4640,7 +4895,7 @@ export class GameEngine {
         Sound.steelOnShield(false, m.x3d, m.z3d);
         this.impactEvents.push({
           x: m.x3d,
-          y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 2.0,
+          y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 2.0,
           z: m.z3d,
           color: '#fde047',
           kind: 'melee_clash',
@@ -4697,7 +4952,7 @@ export class GameEngine {
       if (opts?.sparks) {
         this.impactEvents.push({
           x: m.x3d,
-          y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 2.1,
+          y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 2.1,
           z: m.z3d,
           color: opts?.color || '#fde047',
           kind: 'sparks',
@@ -4724,14 +4979,20 @@ export class GameEngine {
       return;
     }
 
-    // 3. Reactive Defense when surviving a hit: raise shield or sidestep dodge
+    // 3. Reactive Defense when surviving a hit: raise shield or sidestep dodge (scaled by hall)
     if (m.staggerT <= 0 && m.blockingT <= 0 && m.dodgeT <= 0 && m.aiTacticState !== 'seeking_cover') {
+      const stageDodgeMult =
+        this.castleStage <= 1 ? 0 : this.castleStage === 2 ? 0.55 : this.castleStage === 3 ? 1.0 : 1.20;
+      const stageBlockMult =
+        this.castleStage <= 1 ? 0.25 : this.castleStage === 2 ? 0.70 : this.castleStage === 3 ? 1.0 : 1.15;
+      const effBlockChance = tactics.blockChance * 0.85 * stageBlockMult;
+      const effDodgeChance = tactics.dodgeChance * 0.65 * stageDodgeMult;
       const roll = Math.random();
-      if (m.guardHp > 14 && roll < tactics.blockChance * 0.85) {
+      if (m.guardHp > 14 && roll < effBlockChance) {
         m.blockingT = 38 + Math.round(tactics.aiSpeed * 14);
         m.attackT = 0;
         m.castingT = 0;
-      } else if (m.dodgeCd <= 0 && roll < tactics.blockChance * 0.85 + tactics.dodgeChance * 0.65) {
+      } else if (stageDodgeMult > 0 && m.dodgeCd <= 0 && roll < effBlockChance + effDodgeChance) {
         const pvx = opts?.projVx ?? (m.x3d - (this.p1?.x3d ?? -20));
         const pvz = opts?.projVz ?? (m.z3d - (this.p1?.z3d ?? 0));
         const len = Math.hypot(pvx, pvz) || 1;
@@ -4758,36 +5019,66 @@ export class GameEngine {
 
     const lang = getCurrentLanguage();
     let best: LootInteractTarget | null = null;
-    let bestDist = 5.4;
+    let bestDist = 5.8;
 
-    for (const npc of MAGE_NPCS) {
-      const d = Math.hypot(npc.x - px, npc.z - pz);
-      if (d <= bestDist) {
-        bestDist = d;
+    // Elemental Mages live exclusively in Stage 5 (Free World of Myrtana)
+    if (this.castleStage >= 5) {
+      for (const npc of MAGE_NPCS) {
+        const d = Math.hypot(npc.x - px, npc.z - pz);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = {
+            kind: 'npc',
+            id: MAGE_NPCS.indexOf(npc) + 1,
+            npcKey: npc.key,
+            label: `${npc.name[lang] || npc.name.ru} (${npc.title[lang] || npc.title.ru})`,
+            x: npc.x,
+            z: npc.z
+          };
+        }
+      }
+    } else if (!this.mainTombOpenedThisRoom) {
+      const mainTomb = getMainTombPos(this.castleStage);
+      const tombDist = Math.hypot(mainTomb.x - px, mainTomb.z - pz);
+      if (tombDist <= mainTomb.interactRadius) {
+        bestDist = tombDist;
         best = {
-          kind: 'npc',
-          id: MAGE_NPCS.indexOf(npc) + 1,
-          npcKey: npc.key,
-          label: `${npc.name[lang] || npc.name.ru} (${npc.title[lang] || npc.title.ru})`,
-          x: npc.x,
-          z: npc.z
+          kind: 'tomb',
+          id: this.castleStage,
+          label: (this.save.cryptKeys || 0) > 0 ? t('engOpenMainTombLabel') : t('engMainTombLockedLabel'),
+          x: mainTomb.x,
+          z: mainTomb.z
         };
       }
     }
 
     for (const dr of this.groundDrops) {
       const d = Math.hypot(dr.x - px, dr.z - pz);
-      const gearDef = RPG_GEAR_CATALOG[dr.itemId];
-      if (gearDef && d <= Math.min(bestDist, 4.5)) {
-        bestDist = d;
-        best = {
-          kind: 'drop',
-          id: dr.id,
-          itemId: dr.itemId,
-          label: `${gearDef.icon} ${gearDef.name[lang] || gearDef.name.ru}`,
-          x: dr.x,
-          z: dr.z
-        };
+      if (d <= Math.min(bestDist, 4.5)) {
+        if (dr.kind === 'crypt_key') {
+          bestDist = d;
+          best = {
+            kind: 'drop',
+            id: dr.id,
+            itemId: 'crypt_key',
+            label: t('engCryptKeyItemLabel'),
+            x: dr.x,
+            z: dr.z
+          };
+        } else {
+          const gearDef = RPG_GEAR_CATALOG[dr.itemId];
+          if (gearDef) {
+            bestDist = d;
+            best = {
+              kind: 'drop',
+              id: dr.id,
+              itemId: dr.itemId,
+              label: `${gearDef.icon} ${gearDef.name[lang] || gearDef.name.ru}`,
+              x: dr.x,
+              z: dr.z
+            };
+          }
+        }
       }
     }
 
@@ -4818,11 +5109,51 @@ export class GameEngine {
       }
     }
 
+    if (this.castleStage <= 4) {
+      const switches = getStageSecretSwitches(this.castleStage);
+      for (let i = 0; i < switches.length; i++) {
+        const sw = switches[i];
+        if (this.openedSecretIds.has(sw.secretId)) continue;
+        const d = Math.hypot(sw.x - px, sw.z - pz);
+        if (d <= Math.min(bestDist, 4.8)) {
+          bestDist = d;
+          best = {
+            kind: 'secret_switch',
+            id: i + 1,
+            stringId: sw.secretId,
+            label: sw.label[lang] || sw.label.ru,
+            x: sw.x,
+            z: sw.z
+          };
+        }
+      }
+
+      const crystals = getStageManaCrystals(this.castleStage);
+      for (let i = 0; i < crystals.length; i++) {
+        const cr = crystals[i];
+        if (this.usedCrystalIds.has(cr.id)) continue;
+        const d = Math.hypot(cr.x - px, cr.z - pz);
+        if (d <= Math.min(bestDist, 4.5)) {
+          bestDist = d;
+          best = {
+            kind: cr.kind,
+            id: i + 1,
+            stringId: cr.id,
+            label: cr.kind === 'varla' ? 'Varla' : 'Welkynd',
+            x: cr.x,
+            z: cr.z
+          };
+        }
+      }
+    }
+
     const prev = this.nearbyLootTarget;
     if (
       prev?.kind !== best?.kind ||
       prev?.id !== best?.id ||
-      prev?.npcKey !== best?.npcKey
+      prev?.stringId !== best?.stringId ||
+      prev?.npcKey !== best?.npcKey ||
+      prev?.label !== best?.label
     ) {
       this.nearbyLootTarget = best;
       this.onStateChange?.();
@@ -4833,6 +5164,28 @@ export class GameEngine {
     const idx = this.groundDrops.indexOf(dr);
     if (idx === -1) return false;
     this.groundDrops.splice(idx, 1);
+
+    const fx = 510 + (dr.x / 71) * 380;
+    const fy = GROUND_Y - 105;
+
+    if (dr.kind === 'crypt_key') {
+      this.save.cryptKeys = (this.save.cryptKeys || 0) + 1;
+      Sound.keyPickup();
+      this.impactEvents.push({
+        x: dr.x,
+        y: this.floorY(dr.x, dr.z) + 1.2,
+        z: dr.z,
+        color: '#fbbf24',
+        kind: 'drop_pickup',
+        radius: 3.4
+      });
+      this.spawnFloatingText(fx, fy, t('engCryptKeyPickedFloat'), '#fbbf24', 25);
+      this.onKillFeed?.(t('engCryptKeyPickedFeed'), '#fbbf24');
+      this.advanceStoryQuest('crypt_key_master', 1);
+      this.notifySave('crypt_key_pickup');
+      this.onStateChange?.();
+      return true;
+    }
 
     const def = RPG_GEAR_CATALOG[dr.itemId];
     if (!def) return false;
@@ -4864,12 +5217,10 @@ export class GameEngine {
 
     const lang = getCurrentLanguage();
     const itemName = `${def.icon} ${def.name[lang] || def.name.ru}`;
-    const fx = 510 + (dr.x / 71) * 380;
-    const fy = GROUND_Y - 105;
     Sound.lootPickup();
     this.impactEvents.push({
       x: dr.x,
-      y: getArenaFloorHeight(dr.x, dr.z) + 1.1,
+      y: this.floorY(dr.x, dr.z) + 1.1,
       z: dr.z,
       color: def.color,
       kind: 'drop_pickup',
@@ -4895,6 +5246,221 @@ export class GameEngine {
       return true;
     }
 
+    if (target.kind === 'secret_switch' && target.stringId) {
+      if (this.openedSecretIds.has(target.stringId)) return false;
+      this.openedSecretIds.add(target.stringId);
+      Sound.secretWall();
+      this.shakeAmt = Math.max(this.shakeAmt, 7);
+      this.impactEvents.push({
+        x: target.x,
+        y: 1.4,
+        z: target.z,
+        color: '#fbbf24',
+        kind: 'stone',
+        radius: 4.0
+      });
+      this.spawnFloatingText(fx, fy - 20, t('engSecretWallFloat'), '#fbbf24', 24);
+      this.onKillFeed?.(t('engSecretWallFeed'), '#fbbf24');
+      this.nearbyLootTarget = null;
+      this.onStateChange?.();
+      return true;
+    }
+
+    if ((target.kind === 'welkynd' || target.kind === 'varla') && target.stringId) {
+      if (this.usedCrystalIds.has(target.stringId)) return false;
+      this.usedCrystalIds.add(target.stringId);
+      const isVarla = target.kind === 'varla';
+      Sound.crystalChime(isVarla);
+      this.mana = this.manaMax;
+      this.hasDoubleWand = true;
+      this.doubleWandT = Math.max(this.doubleWandT, isVarla ? 1100 : 600);
+      if (isVarla) {
+        this.p1.hp = this.p1.maxHp;
+        this.p1.stamina = this.p1.maxStamina ?? 100;
+        this.p1.guardHp = this.p1.maxGuardHp ?? 100;
+        this.impactEvents.push({
+          x: target.x,
+          y: 1.8,
+          z: target.z,
+          color: '#fbbf24',
+          kind: 'enlightenment',
+          radius: 5.5
+        });
+        this.spawnFloatingText(fx, fy - 22, '+FULL HP/MP ✨', '#fde047', 26);
+        this.onKillFeed?.(t('engVarlaFeed'), '#fde047');
+      } else {
+        this.impactEvents.push({
+          x: target.x,
+          y: 1.5,
+          z: target.z,
+          color: '#38bdf8',
+          kind: 'drop_pickup',
+          radius: 4.5
+        });
+        this.spawnFloatingText(fx, fy - 18, '+MAX MP 💠', '#38bdf8', 24);
+        this.onKillFeed?.(t('engWelkyndFeed'), '#38bdf8');
+      }
+      this.nearbyLootTarget = null;
+      this.onStateChange?.();
+      return true;
+    }
+
+    if (target.kind === 'tomb') {
+      if (this.mainTombOpenedThisRoom) return false;
+      if ((this.save.cryptKeys || 0) <= 0) {
+        Sound.stoneImpact();
+        this.spawnFloatingText(fx, fy - 15, t('engNeedCryptKeyFloat'), '#f87171', 22);
+        this.onKillFeed?.(t('engNeedCryptKeyFeed'), '#f87171');
+        return false;
+      }
+
+      this.save.cryptKeys = Math.max(0, (this.save.cryptKeys || 1) - 1);
+      this.mainTombOpenedThisRoom = true;
+      const mainTomb = getMainTombPos(this.castleStage);
+
+      Sound.tombLidSlide();
+      Sound.enlightenmentLevelUp();
+      this.shakeAmt = Math.max(this.shakeAmt, 10);
+      this.impactEvents.push({
+        x: mainTomb.x,
+        y: 1.8,
+        z: mainTomb.z,
+        color: '#fbbf24',
+        kind: 'tomb_open',
+        radius: 7.5
+      });
+
+      // Spawn 3 gleaming 3D relics bursting out onto the floor, scaled from humble Stage 1 to mythic Stage 4
+      const st = this.castleStage;
+      const rareGearPool: Array<{ kind: 'sword' | 'shield'; itemId: string }> =
+        st <= 1
+          ? [
+              { kind: 'sword', itemId: 'skeleton_sword' },
+              { kind: 'sword', itemId: 'guard_blade' },
+              { kind: 'shield', itemId: 'skeleton_shield' }
+            ]
+          : st === 2
+          ? [
+              { kind: 'sword', itemId: 'guard_blade' },
+              { kind: 'shield', itemId: 'iron_buckler' },
+              { kind: 'sword', itemId: 'runic_claymore' }
+            ]
+          : st === 3
+          ? [
+              { kind: 'sword', itemId: 'runic_claymore' },
+              { kind: 'shield', itemId: 'crypt_aegis' },
+              { kind: 'sword', itemId: 'abyss_fang' }
+            ]
+          : [
+              { kind: 'sword', itemId: 'runic_claymore' },
+              { kind: 'sword', itemId: 'abyss_fang' },
+              { kind: 'shield', itemId: 'crypt_aegis' },
+              { kind: 'shield', itemId: 'titan_bastion' }
+            ];
+      const rareCardPool =
+        st <= 1
+          ? ['card_fire', 'card_ice']
+          : st === 2
+          ? ['card_lightning', 'card_wind', 'card_fire', 'card_ice']
+          : st === 3
+          ? ['card_lightning', 'card_wind', 'card_poison', 'card_fire']
+          : ['card_arcane', 'card_poison', 'card_lightning', 'card_wind'];
+      const bonusGearPool: Array<{ kind: 'sword' | 'shield'; itemId: string }> =
+        st <= 1
+          ? [
+              { kind: 'shield', itemId: 'skeleton_shield' },
+              { kind: 'sword', itemId: 'skeleton_sword' }
+            ]
+          : st === 2
+          ? [
+              { kind: 'sword', itemId: 'guard_blade' },
+              { kind: 'shield', itemId: 'iron_buckler' }
+            ]
+          : [
+              { kind: 'sword', itemId: 'runic_claymore' },
+              { kind: 'shield', itemId: 'crypt_aegis' }
+            ];
+
+      const primaryGear = rareGearPool[Math.floor(Math.random() * rareGearPool.length)];
+      const primaryCard = rareCardPool[Math.floor(Math.random() * rareCardPool.length)];
+      const bonusGear = bonusGearPool[Math.floor(Math.random() * bonusGearPool.length)];
+
+      const tombRelics: Array<{ kind: 'sword' | 'shield' | 'card'; itemId: string; ang: number; dist: number; pop: number }> = [
+        { kind: primaryGear.kind, itemId: primaryGear.itemId, ang: Math.PI * 0.28, dist: 5.4, pop: 4.5 },
+        { kind: 'card', itemId: primaryCard, ang: Math.PI * 0.50, dist: 5.8, pop: 5.0 },
+        { kind: bonusGear.kind, itemId: bonusGear.itemId, ang: Math.PI * 0.72, dist: 5.4, pop: 4.2 }
+      ];
+
+      for (const relic of tombRelics) {
+        if (this.groundDrops.length >= 16) this.groundDrops.shift();
+        const dest = this.resolveCol(
+          mainTomb.x + Math.cos(relic.ang) * relic.dist,
+          mainTomb.z + Math.sin(relic.ang) * relic.dist,
+          0.9
+        );
+        this.groundDrops.push({
+          id: this.nextDropId++,
+          kind: relic.kind,
+          itemId: relic.itemId,
+          x: dest.x,
+          z: dest.z,
+          y: this.floorY(dest.x, dest.z),
+          color: RPG_GEAR_CATALOG[relic.itemId]?.color || '#fbbf24',
+          bobPhase: Math.random() * Math.PI * 2,
+          age: 0,
+          spawnX: mainTomb.x,
+          spawnZ: mainTomb.z,
+          popHeight: relic.pop
+        });
+      }
+
+      // Guardian Spirit awakens & bestows stage-tiered Wand mastery, spells, scrolls, potions, gold and XP
+      const maxWandCap = st <= 1 ? 1 : st === 2 ? 2 : st === 3 ? 4 : 5;
+      for (let w = 2; w <= maxWandCap; w++) {
+        if (!this.save.unlocked.wands[w]) {
+          this.save.unlocked.wands[w] = true;
+          this.save.inventory.wand[w] = (this.save.inventory.wand[w] || 0) + 1;
+          this.save.activeWand = w;
+          break;
+        }
+      }
+      if (st >= 2 && !this.save.unlocked.spells.lightning) {
+        this.save.unlocked.spells.lightning = true;
+        this.save.bag.cards.lightning = Math.max(1, this.save.bag.cards.lightning || 0);
+      }
+
+      const gold = st <= 1 ? 25 : st === 2 ? 60 : st === 3 ? 95 : 140;
+      const xpGain = st <= 1 ? 45 : st === 2 ? 65 : st === 3 ? 90 : 120;
+      this.save.coins += gold;
+      if (st <= 1) {
+        this.save.bag.potions.heal1 = (this.save.bag.potions.heal1 || 0) + 1;
+      } else {
+        this.save.bag.potions.heal2 = (this.save.bag.potions.heal2 || 0) + (st >= 3 ? 2 : 1);
+      }
+      if (!this.save.bag.scrolls) this.save.bag.scrolls = { fire: 0, lightning: 0, necromancy: 0 };
+      if (st >= 2) {
+        this.save.bag.scrolls.fire = (this.save.bag.scrolls.fire || 0) + 1;
+      }
+      if (st >= 3) {
+        this.save.bag.scrolls.lightning = (this.save.bag.scrolls.lightning || 0) + 1;
+      }
+      this.p1.hp = Math.min(this.p1.maxHp, this.p1.hp + 45);
+      this.mana = Math.min(this.manaMax, this.mana + 50);
+      this.addXP(xpGain);
+      this.advanceStoryQuest('open_main_tomb', 1);
+
+      const wandLvl = this.save.activeWand || 1;
+      this.spawnFloatingText(fx, fy - 24, t('engTombSpiritBlessingFloat', { xp: xpGain }), '#fde047', 24);
+      this.onKillFeed?.(
+        t('engTombSpiritBlessingFeed', { wand: wandLvl, coins: gold, xp: xpGain }),
+        '#fde047'
+      );
+      this.notifySave('main_tomb_opened');
+      this.nearbyLootTarget = null;
+      this.onStateChange?.();
+      return true;
+    }
+
     if (target.kind === 'drop') {
       const dr = this.groundDrops.find(d => d.id === target.id);
       if (!dr) return false;
@@ -4902,8 +5468,8 @@ export class GameEngine {
       this.nearbyLootTarget = null;
       if (this.is3DMode && this.p1) {
         this.updateLootableInteractables(
-          ((this.p1 as any).x3d as number) ?? -20,
-          ((this.p1 as any).z3d as number) ?? 0
+          ((this.p1 as any).x3d as number) ?? 0,
+          ((this.p1 as any).z3d as number) ?? 56
         );
       }
       return ok;
@@ -4935,24 +5501,31 @@ export class GameEngine {
       if (!ch) return false;
       ch.opened = true;
       ch.respawnT = 1800;
-      const gold = 42 + Math.floor(Math.random() * 28);
+      const gold = 14 + this.castleStage * 16 + Math.floor(Math.random() * (8 + this.castleStage * 6));
       this.save.coins += gold;
-      this.save.bag.potions.heal2 = (this.save.bag.potions.heal2 || 0) + 1;
+      if (this.castleStage <= 1) {
+        this.save.bag.potions.heal1 = (this.save.bag.potions.heal1 || 0) + 1;
+      } else {
+        this.save.bag.potions.heal2 = (this.save.bag.potions.heal2 || 0) + 1;
+      }
       if (!this.save.bag.scrolls) this.save.bag.scrolls = { fire: 0, lightning: 0, necromancy: 0 };
-      const sPick: ElementalScrollId = Math.random() < 0.34 ? 'fire' : Math.random() < 0.5 ? 'lightning' : 'necromancy';
-      this.save.bag.scrolls[sPick] = (this.save.bag.scrolls[sPick] || 0) + 1;
+      if (this.castleStage >= 2) {
+        const sPick: ElementalScrollId =
+          this.castleStage <= 2 ? 'fire' : Math.random() < 0.34 ? 'fire' : Math.random() < 0.5 ? 'lightning' : 'necromancy';
+        this.save.bag.scrolls[sPick] = (this.save.bag.scrolls[sPick] || 0) + 1;
+      }
       this.p1.stamina = Math.min(this.p1.maxStamina ?? 100, (this.p1.stamina ?? 0) + 40);
       this.mana = Math.min(this.manaMax, this.mana + 35);
       Sound.chest();
       this.impactEvents.push({
         x: ch.x,
-        y: getArenaFloorHeight(ch.x, ch.z) + 1.4,
+        y: this.floorY(ch.x, ch.z) + 1.4,
         z: ch.z,
         color: '#fbbf24',
         kind: 'ammo_pickup',
         radius: 3.4
       });
-      this.spawnFloatingText(fx, fy - 15, `🧰 +${gold}🪙 + 🧪 + 📜!`, '#fbbf24', 24);
+      this.spawnFloatingText(fx, fy - 15, `🧰 +${gold}🪙 + 🧪${this.castleStage >= 2 ? ' + 📜' : ''}!`, '#fbbf24', 24);
       this.onKillFeed?.(t('engChestLootFeed', { gold }), '#fbbf24');
     }
 
@@ -4960,8 +5533,8 @@ export class GameEngine {
     this.nearbyLootTarget = null;
     if (this.is3DMode && this.p1) {
       this.updateLootableInteractables(
-        ((this.p1 as any).x3d as number) ?? -20,
-        ((this.p1 as any).z3d as number) ?? 0
+        ((this.p1 as any).x3d as number) ?? 0,
+        ((this.p1 as any).z3d as number) ?? 56
       );
     }
     this.onStateChange?.();
@@ -4969,63 +5542,124 @@ export class GameEngine {
   }
 
   private spawnSkeletonDrops(m: EnemyMinion) {
+    const st = this.castleStage;
     const pickItem = (): { kind: 'sword' | 'shield' | 'card'; itemId: string } => {
       const r = Math.random();
+      if (st <= 1) {
+        // Cavern Dungeon: only modest starter loot (common bone sword/shield & fire/ice cards)
+        if (r < 0.42) return { kind: 'sword', itemId: 'skeleton_sword' };
+        if (r < 0.78) return { kind: 'shield', itemId: 'skeleton_shield' };
+        return { kind: 'card', itemId: Math.random() < 0.55 ? 'card_fire' : 'card_ice' };
+      }
+      if (st === 2) {
+        // Circular Rotunda: tier 2 rare steel + lightning/wind spell cards
+        if (m.type === 'skeleton_guard') {
+          if (r < 0.52) return { kind: 'shield', itemId: r < 0.25 ? 'skeleton_shield' : 'iron_buckler' };
+          if (r < 0.82) return { kind: 'sword', itemId: 'guard_blade' };
+          return { kind: 'card', itemId: Math.random() < 0.55 ? 'card_lightning' : 'card_ice' };
+        }
+        if (r < 0.44) return { kind: 'sword', itemId: r < 0.22 ? 'skeleton_sword' : 'guard_blade' };
+        if (r < 0.74) return { kind: 'shield', itemId: r < 0.58 ? 'skeleton_shield' : 'iron_buckler' };
+        const cards = ['card_fire', 'card_ice', 'card_lightning', 'card_wind'];
+        return { kind: 'card', itemId: cards[Math.floor(Math.random() * cards.length)] };
+      }
+      if (st === 3) {
+        // Octagonal Sanctum: epic runic claymores, crypt aegis & poison cards
+        if (m.type === 'skeleton_guard') {
+          if (r < 0.48) return { kind: 'shield', itemId: r < 0.26 ? 'iron_buckler' : 'crypt_aegis' };
+          if (r < 0.80) return { kind: 'sword', itemId: r < 0.58 ? 'guard_blade' : 'runic_claymore' };
+          return { kind: 'card', itemId: Math.random() < 0.5 ? 'card_wind' : 'card_poison' };
+        }
+        if (r < 0.48) return { kind: 'sword', itemId: r < 0.26 ? 'guard_blade' : 'runic_claymore' };
+        if (r < 0.76) return { kind: 'shield', itemId: r < 0.58 ? 'iron_buckler' : 'crypt_aegis' };
+        const cards = ['card_lightning', 'card_wind', 'card_poison', 'card_fire', 'card_ice'];
+        return { kind: 'card', itemId: cards[Math.floor(Math.random() * cards.length)] };
+      }
+      // Stage 4 Grand Throne Hall: full epic & legendary relics (abyss_fang, titan_bastion, card_arcane)
       if (m.type === 'skeleton_guard') {
-        if (r < 0.45) return { kind: 'shield', itemId: r < 0.24 ? 'skeleton_shield' : r < 0.39 ? 'iron_buckler' : 'crypt_aegis' };
-        if (r < 0.78) return { kind: 'sword', itemId: r < 0.62 ? 'guard_blade' : 'runic_claymore' };
-        return { kind: 'card', itemId: Math.random() < 0.5 ? 'card_ice' : 'card_wind' };
+        if (r < 0.45) return { kind: 'shield', itemId: r < 0.22 ? 'iron_buckler' : r < 0.36 ? 'crypt_aegis' : 'titan_bastion' };
+        if (r < 0.78) return { kind: 'sword', itemId: r < 0.58 ? 'runic_claymore' : 'abyss_fang' };
+        return { kind: 'card', itemId: Math.random() < 0.5 ? 'card_poison' : 'card_arcane' };
       }
       if (m.type === 'skeleton_mage') {
         if (r < 0.68) {
           const cards = ['card_fire', 'card_ice', 'card_lightning', 'card_wind', 'card_poison', 'card_arcane'];
-          const cardIdx = Math.random() < 0.14 ? 5 : Math.floor(Math.random() * 5);
+          const cardIdx = Math.random() < 0.24 ? 5 : Math.floor(Math.random() * 5);
           return { kind: 'card', itemId: cards[cardIdx] };
         }
-        return { kind: 'sword', itemId: Math.random() < 0.2 ? 'abyss_fang' : 'runic_claymore' };
+        return { kind: 'sword', itemId: Math.random() < 0.35 ? 'abyss_fang' : 'runic_claymore' };
       }
       if (m.type === 'skeleton_berserker') {
-        if (r < 0.58) return { kind: 'sword', itemId: r < 0.25 ? 'guard_blade' : r < 0.48 ? 'runic_claymore' : 'abyss_fang' };
-        if (r < 0.8) return { kind: 'shield', itemId: Math.random() < 0.25 ? 'titan_bastion' : 'iron_buckler' };
-        return { kind: 'card', itemId: Math.random() < 0.5 ? 'card_lightning' : 'card_poison' };
+        if (r < 0.58) return { kind: 'sword', itemId: r < 0.28 ? 'runic_claymore' : 'abyss_fang' };
+        if (r < 0.80) return { kind: 'shield', itemId: Math.random() < 0.35 ? 'titan_bastion' : 'crypt_aegis' };
+        return { kind: 'card', itemId: Math.random() < 0.5 ? 'card_arcane' : 'card_poison' };
       }
-      if (r < 0.42) return { kind: 'sword', itemId: r < 0.28 ? 'skeleton_sword' : 'guard_blade' };
-      if (r < 0.74) return { kind: 'shield', itemId: r < 0.58 ? 'skeleton_shield' : 'iron_buckler' };
-      const basicCards = ['card_fire', 'card_ice', 'card_lightning', 'card_wind'];
+      if (r < 0.44) return { kind: 'sword', itemId: r < 0.28 ? 'runic_claymore' : 'abyss_fang' };
+      if (r < 0.75) return { kind: 'shield', itemId: r < 0.58 ? 'crypt_aegis' : 'titan_bastion' };
+      const basicCards = ['card_lightning', 'card_wind', 'card_poison', 'card_arcane'];
       return { kind: 'card', itemId: basicCards[Math.floor(Math.random() * basicCards.length)] };
     };
 
-    const dropCount = m.type === 'skeleton_berserker' || m.type === 'skeleton_guard' ? 2 : 1;
+    const dropCount = st >= 3 && (m.type === 'skeleton_berserker' || m.type === 'skeleton_guard') ? 2 : 1;
     for (let k = 0; k < dropCount; k++) {
       if (this.groundDrops.length >= 16) this.groundDrops.shift();
       const pick = pickItem();
       const ang = Math.random() * Math.PI * 2;
       const rad = 0.8 + k * 1.1;
-      const resolved = resolveCoverCollision(m.x3d + Math.cos(ang) * rad, m.z3d + Math.sin(ang) * rad, 0.8, 72);
+      const resolved = this.resolveCol(m.x3d + Math.cos(ang) * rad, m.z3d + Math.sin(ang) * rad, 0.8);
       this.groundDrops.push({
         id: this.nextDropId++,
         kind: pick.kind,
         itemId: pick.itemId,
         x: resolved.x,
         z: resolved.z,
-        y: getArenaFloorHeight(resolved.x, resolved.z),
+        y: this.floorY(resolved.x, resolved.z),
         color: RPG_GEAR_CATALOG[pick.itemId]?.color || '#fbbf24',
         bobPhase: Math.random() * Math.PI * 2,
         age: 0
       });
+    }
+
+    // Drop the Crypt Key from one of the later skeletons in each Castle Hall (1..4)
+    const shouldDropKey =
+      this.castleStage <= 4 &&
+      !this.cryptKeyDroppedThisRoom &&
+      (this.defeatedGuardsCount >= Math.max(1, this.totalGuardsCount - 2) ||
+        (this.guardQueue.length === 0 && this.enemyMinions.length === 0));
+
+    if (shouldDropKey) {
+      this.cryptKeyDroppedThisRoom = true;
+      const keyResolved = this.resolveCol(m.x3d + 1.1, m.z3d - 1.1, 0.8);
+      this.groundDrops.push({
+        id: this.nextDropId++,
+        kind: 'crypt_key',
+        itemId: 'crypt_key',
+        x: keyResolved.x,
+        z: keyResolved.z,
+        y: this.floorY(keyResolved.x, keyResolved.z),
+        color: '#fbbf24',
+        bobPhase: 0,
+        age: 0
+      });
+      const fx = 510 + (keyResolved.x / 71) * 380;
+      this.spawnFloatingText(fx, GROUND_Y - 125, t('engCryptKeyDroppedFloat'), '#fbbf24', 24);
+      this.onKillFeed?.(t('engCryptKeyDroppedFeed'), '#fbbf24');
     }
   }
 
   private handleMinionKilled(m: EnemyMinion, fx: number, fy: number) {
     const idx = this.enemyMinions.indexOf(m);
     if (idx !== -1) this.enemyMinions.splice(idx, 1);
-    const bonusCoins = (m.type === 'skeleton_guard' || m.type === 'skeleton_mage') ? 5 : 0;
-    const rewardCoins = 12 + bonusCoins + Math.floor(Math.random() * 7);
+    const bonusCoins = (m.type === 'skeleton_guard' || m.type === 'skeleton_mage') ? 4 : 0;
+    const rewardCoins = 4 + this.castleStage * 4 + bonusCoins + Math.floor(Math.random() * (3 + this.castleStage * 2));
     this.save.coins += rewardCoins;
-    this.addXP(18);
-    this.advanceStoryQuest('slay_guardians', 1);
+    this.addXP(24 + this.castleStage * 9);
     this.spawnFloatingText(fx, fy - 45, t('engKillGoldFloat', { coins: rewardCoins }), '#d97706', 22);
     this.spawnParticles(fx, fy, 18, { color: '#d6d3d1', color2: '#78716c', spdMin: 3, spdMax: 8, size: 5 });
+
+    if (this.encounterStage === 'guards') {
+      this.defeatedGuardsCount = Math.min(this.totalGuardsCount, this.defeatedGuardsCount + 1);
+    }
 
     if (this.is3DMode) {
       if (this.fallenCorpses.length >= 14) {
@@ -5034,7 +5668,7 @@ export class GameEngine {
       }
       const roll = Math.random();
       const corpseBonus: FallenCorpseState['bonus'] =
-        roll < 0.22 ? 'potion_hp' : roll < 0.36 ? 'potion_mp' : roll < 0.44 ? 'scroll' : null;
+        roll < 0.22 ? 'potion_hp' : roll < 0.36 ? 'potion_mp' : (this.castleStage >= 2 && roll < 0.46) ? 'scroll' : null;
       this.fallenCorpses.push({
         id: this.nextCorpseId++,
         variant: m.type,
@@ -5042,22 +5676,25 @@ export class GameEngine {
         z: m.z3d,
         yaw: m.yaw,
         looted: false,
-        coins: 14 + Math.floor(Math.random() * 14),
+        coins: 4 + this.castleStage * 5 + Math.floor(Math.random() * (5 + this.castleStage * 3)),
         bonus: corpseBonus
       });
       this.spawnSkeletonDrops(m);
     }
 
     if (this.encounterStage === 'guards') {
-      this.defeatedGuardsCount = Math.min(this.totalGuardsCount, this.defeatedGuardsCount + 1);
       if (this.enemyMinions.length === 0) {
         if (this.guardQueue.length > 0) {
           this.nextWaveTimer = 140 + Math.floor(Math.random() * 35);
           this.activeGuardName = t('engNextGuardApproaching');
           this.onKillFeed?.(t('engGuardSlainFeed'), '#cbd5e1');
+        } else if (this.castleStage < 4) {
+          this.nextWaveTimer = 60;
+          this.activeGuardName = t('engGateOpeningShort');
+          this.onKillFeed?.(t('engAllGuardsSlainGateFeed'), '#4ade80');
         } else {
-          this.nextWaveTimer = 160;
-          this.activeGuardName = this.isBossFight ? t('engBossAwakening') : t('engDarkMageEnters');
+          this.nextWaveTimer = 150;
+          this.activeGuardName = t('engBossAwakening');
           this.onKillFeed?.(t('engAllGuardsSlainFeed'), '#c084fc');
         }
       }
@@ -5118,7 +5755,7 @@ export class GameEngine {
     barrel.destroyed = true;
     barrel.respawnT = 1200;
 
-    const bFloor = getArenaFloorHeight(barrel.x, barrel.z);
+    const bFloor = this.floorY(barrel.x, barrel.z);
     const bx2d = 510 + (barrel.x / 71) * 380;
     const by2d = GROUND_Y - 60;
     const blastRadius = 11.8;
@@ -5200,10 +5837,10 @@ export class GameEngine {
           barrel.destroyed = false;
           this.impactEvents.push({
             x: barrel.x,
-            y: getArenaFloorHeight(barrel.x, barrel.z) + 0.5,
+            y: this.floorY(barrel.x, barrel.z) + 0.5,
             z: barrel.z,
             color: '#f59e0b',
-            kind: 'portal',
+            kind: 'telegraph',
             radius: 3.2
           });
         }
@@ -5263,47 +5900,145 @@ export class GameEngine {
         }
       }
     }
+
+    // Pendulum Scythe Traps (Stages 1-4)
+    if (this.pendulumHitCooldown > 0) this.pendulumHitCooldown--;
+    const tSec = this.time / 60;
+    const pendulums = getStagePendulumTraps(this.castleStage);
+    for (const pend of pendulums) {
+      const swingPhase = Math.sin((tSec + pend.phaseOffset) * ((Math.PI * 2) / pend.periodSec));
+      const bx = pend.axis === 'x' ? pend.x + swingPhase * pend.halfSpan : pend.x;
+      const bz = pend.axis === 'z' ? pend.z + swingPhase * pend.halfSpan : pend.z;
+
+      if (this.p1 && this.p1.hp > 0 && this.p1.buffInvul <= 0 && this.pendulumHitCooldown <= 0 && (this.p1.y || 0) < 35) {
+        const px = ((this.p1 as any).x3d as number) ?? 0;
+        const pz = ((this.p1 as any).z3d as number) ?? 0;
+        if (Math.hypot(px - bx, pz - bz) <= 2.15) {
+          const dmg = Math.max(8, Math.round(12 + this.castleStage * 3));
+          this.pendulumHitCooldown = 48;
+          this.p1.hp = Math.max(0, this.p1.hp - dmg);
+          this.p1.hurtT = 14;
+          Sound.trapBlade(bx, bz);
+          this.emitPlayerHurtFeedback(bx, bz, '🪓', dmg);
+          this.spawnFloatingText(this.p1.x + 40, GROUND_Y - this.p1.y - 115, `-${dmg} 🪓`, '#f87171', 24);
+          this.onKillFeed?.(t('engPendulumHitFeed', { dmg }), '#f87171');
+          this.tryCheatDeath();
+          this.checkWin();
+        }
+      }
+
+      for (let i = this.enemyMinions.length - 1; i >= 0; i--) {
+        const m = this.enemyMinions[i];
+        if (m.hurtT <= 0 && Math.hypot(m.x3d - bx, m.z3d - bz) <= 2.1) {
+          this.applyMinionDamage(m, 14 + this.castleStage * 3, {
+            sourceLabel: '🪓',
+            color: '#f87171',
+            bypassCapMult: 1.15,
+            knockFromX: bx,
+            knockFromZ: bz
+          });
+        }
+      }
+    }
+
+    // Wall Dart Traps (Stages 2-4)
+    const dartTraps = getStageDartTraps(this.castleStage);
+    for (const dtDef of dartTraps) {
+      const rem = (this.dartTrapTimers[dtDef.id] ?? dtDef.periodSec) - 1 / 60;
+      if (rem <= 0) {
+        this.dartTrapTimers[dtDef.id] = dtDef.periodSec;
+        const ox = dtDef.x + dtDef.dirX * 1.1;
+        const oy = 2.3;
+        const oz = dtDef.z + dtDef.dirZ * 1.1;
+        const speed3d = 0.92;
+        const life = Math.max(18, Math.round(dtDef.range / speed3d) + 4);
+        this.projectiles.push({
+          id: this.nextProjId++,
+          x: 510 + (ox / 71) * 380,
+          y: 520 - oy / 0.08,
+          z: (oz / 71) * 380,
+          vx: ((dtDef.dirX * speed3d) / 71) * 380,
+          vy: 0,
+          vz: ((dtDef.dirZ * speed3d) / 71) * 380,
+          pos3d: { x: ox, y: oy, z: oz },
+          vel3d: { x: dtDef.dirX * speed3d, y: 0, z: dtDef.dirZ * speed3d },
+          originX3d: dtDef.x,
+          originZ3d: dtDef.z,
+          owner: 2,
+          dmg: 9 + this.castleStage * 2,
+          element: 'bolt',
+          life,
+          r: 10,
+          pierce: false,
+          hitEntities: null
+        });
+        Sound.cast('wind', 0.22, dtDef.x, dtDef.z);
+      } else {
+        this.dartTrapTimers[dtDef.id] = rem;
+      }
+    }
   }
 
   private updateEnemyMinions() {
-    if (!this.is3DMode || !this.p1 || !this.running || this.winner !== null) return;
+    if (!this.is3DMode || !this.p1 || !this.running || this.winner !== null || this.castleStage >= 5) return;
 
-    // 1. Sequential Guard-Wave Queue with Diegetic Portal Telegraphing (1.5s flare before spawn)
+    // 1. Sequential Guard-Wave Queue smoothly emerging from stone sarcophagi & collapsed wall rubble
     if (this.encounterStage === 'guards') {
       if (this.enemyMinions.length === 0) {
         if (this.nextWaveTimer > 0) {
           this.nextWaveTimer--;
-          if (this.nextWaveTimer === 90 && this.guardQueue.length > 0 && !this.pendingPortalSpawn) {
-            const portal = this.pickSummonPortal();
+          if (this.nextWaveTimer === 68 && this.guardQueue.length > 0 && !this.pendingPortalSpawn) {
+            const undeadSp = this.pickUndeadSpawn();
             this.pendingPortalSpawn = {
-              portalId: portal.id,
-              x: portal.x,
-              z: portal.z,
-              timer: 90,
-              maxTimer: 90,
-              variant: this.guardQueue[0]
+              portalId: undeadSp.id,
+              x: undeadSp.x,
+              z: undeadSp.z,
+              timer: 68,
+              maxTimer: 68,
+              variant: this.guardQueue[0],
+              sourceKind: undeadSp.kind,
+              dirX: undeadSp.dirX,
+              dirZ: undeadSp.dirZ
             };
-            Sound.portalFlare();
-            this.impactEvents.push({
-              x: portal.x,
-              y: 0.4,
-              z: portal.z,
-              color: '#c084fc',
-              kind: 'portal',
-              radius: 4.5
-            });
-            this.onKillFeed?.(t('engPortalOpenFeed', { name: getSummonPortalName(portal.id) }), '#c084fc');
+            if (undeadSp.kind === 'tomb') {
+              Sound.tombAwaken();
+              this.impactEvents.push({
+                x: undeadSp.x,
+                y: 0.5,
+                z: undeadSp.z,
+                color: '#d97706',
+                kind: 'stone',
+                radius: 4.5
+              });
+              this.onKillFeed?.(t('engSarcophagusOpenFeed', { name: undeadSp.name }), '#fbbf24');
+            } else {
+              Sound.rubbleCrumble();
+              this.impactEvents.push({
+                x: undeadSp.x,
+                y: 0.6,
+                z: undeadSp.z,
+                color: '#a8a29e',
+                kind: 'rubble_crumble',
+                radius: 4.5
+              });
+              this.onKillFeed?.(t('engRubbleCrawlFeed', { name: undeadSp.name }), '#d6d3d1');
+            }
           } else if (this.pendingPortalSpawn && this.pendingPortalSpawn.timer > 0) {
             this.pendingPortalSpawn.timer--;
           }
         } else if (this.guardQueue.length > 0) {
           const nextType = this.guardQueue.shift()!;
-          const portalPos = this.pendingPortalSpawn
-            ? { x: this.pendingPortalSpawn.x, z: this.pendingPortalSpawn.z }
-            : this.pickSummonPortal();
+          const undeadSpawns = getStageUndeadSpawns(this.castleStage);
+          const pendingId = this.pendingPortalSpawn?.portalId;
+          const spawnDef =
+            undeadSpawns.find(s => s.id === pendingId) || this.pickUndeadSpawn();
           this.pendingPortalSpawn = null;
-          this.spawnSkeletonMinion(portalPos.x, portalPos.z, nextType, 'warning');
-        } else if (this.p2?.waitingInAmbush) {
+          this.spawnSkeletonMinion(spawnDef.x, spawnDef.z, nextType, 'warning', spawnDef);
+        } else if (this.castleStage < 4) {
+          if (!this.gateOpenTriggered) {
+            this.triggerHallGateSequence();
+          }
+        } else if (this.p2?.waitingInAmbush && !this.hallBossDefeated) {
           this.spawnBossOrMageEntrance();
         }
       }
@@ -5313,15 +6048,16 @@ export class GameEngine {
       if (this.bossSummonDelayTimer <= 0) {
         this.pendingBossSummonCount--;
         this.bossSummonDelayTimer = 140;
-        const ex = ((this.p2 as any)?.x3d as number) ?? 18;
-        const ez = ((this.p2 as any)?.z3d as number) ?? 0;
+        const ex = ((this.p2 as any)?.x3d as number) ?? 24;
+        const ez = ((this.p2 as any)?.z3d as number) ?? -32;
         const activeCount = this.enemyMinions.some(sk => sk.aiState === 'active' || sk.attackT > 0 || (sk.castingT || 0) > 0);
         this.spawnSkeletonMinion(ex - 6, ez + 8, 'skeleton_guard', activeCount ? 'circling' : 'warning');
       }
     }
 
-    const px = this.p1.x3d ?? -20;
-    const pz = this.p1.z3d ?? 0;
+    const spDef = getPlayerSpawnPos(this.castleStage);
+    const px = this.p1.x3d ?? spDef.x;
+    const pz = this.p1.z3d ?? spDef.z;
     const tactics = this.getDiffTactics();
     const maxActive = Math.max(1, tactics.maxActiveAttackers || 1);
 
@@ -5332,6 +6068,32 @@ export class GameEngine {
 
     for (let i = 0; i < this.enemyMinions.length; i++) {
       const m = this.enemyMinions[i];
+      if ((m.spawnEmergenceT || 0) > 0) {
+        const maxT = Math.max(1, m.spawnEmergenceMaxT || 80);
+        m.spawnEmergenceT = (m.spawnEmergenceT || 0) - 1;
+        const prog = 1 - m.spawnEmergenceT / maxT;
+        const ease = prog * prog * (3 - 2 * prog);
+        const ox = m.spawnOriginX ?? m.x3d;
+        const oz = m.spawnOriginZ ?? m.z3d;
+        const dxSpawn = m.spawnDirX ?? 0;
+        const dzSpawn = m.spawnDirZ ?? 0;
+        if (m.spawnSourceKind === 'tomb') {
+          const stepFrac = Math.max(0, (prog - 0.38) / 0.62);
+          const stepEase = stepFrac * stepFrac * (3 - 2 * stepFrac);
+          m.x3d = ox + dxSpawn * stepEase;
+          m.z3d = oz + dzSpawn * stepEase;
+        } else {
+          m.x3d = ox + dxSpawn * ease;
+          m.z3d = oz + dzSpawn * ease;
+        }
+        const targetFloorY = this.floorY(m.x3d, m.z3d);
+        m.y3d = targetFloorY;
+        m.moveBlend = m.spawnSourceKind === 'rubble' ? 0.55 : 0.22;
+        m.walkCycle += 0.14;
+        m.x = 510 + (m.x3d / 71) * 380;
+        m.z = (m.z3d / 71) * 380;
+        continue;
+      }
       if (m.hurtT > 0) m.hurtT--;
       if (m.cd > 0) m.cd--;
       if (m.dodgeCd > 0) {
@@ -5367,7 +6129,7 @@ export class GameEngine {
         if (m.staggerT === 0) {
           m.guardHp = Math.round(m.maxGuardHp * 0.78);
         }
-        const targetFloorY = getArenaFloorHeight(m.x3d, m.z3d);
+        const targetFloorY = this.floorY(m.x3d, m.z3d);
         m.y3d = (m.y3d ?? targetFloorY) + (targetFloorY - (m.y3d ?? targetFloorY)) * 0.28;
         m.x = 510 + (m.x3d / 71) * 380;
         m.z = (m.z3d / 71) * 380;
@@ -5420,7 +6182,7 @@ export class GameEngine {
         m.repulseCd = Math.max(170, Math.round(250 / tactics.aiSpeed));
         m.shieldPressure = 0;
         m.blockingT = 0;
-        const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir);
+        const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir, this.castleStage, this.openedSecretIds);
         if (cov) {
           m.coverTarget = { x: cov.x, z: cov.z, obsId: cov.obsId };
           m.aiTacticState = 'seeking_cover';
@@ -5454,7 +6216,7 @@ export class GameEngine {
         (m.healChargesLeft || 0) > 0 &&
         m.aiTacticState === 'engage'
       ) {
-        const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir);
+        const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir, this.castleStage, this.openedSecretIds);
         if (cov) {
           m.coverTarget = { x: cov.x, z: cov.z, obsId: cov.obsId, peekX: cov.peekX, peekZ: cov.peekZ };
           m.aiTacticState = 'seeking_cover';
@@ -5475,7 +6237,7 @@ export class GameEngine {
         m.tacticCd = Math.max(95, Math.round((145 + Math.random() * 130) / tactics.aiSpeed));
         const rollTac = Math.random();
         if (rollTac < 0.36 && dist > 6.5) {
-          const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir);
+          const cov = findBestCoverPoint(m.x3d, m.z3d, px, pz, m.orbitDir, this.castleStage, this.openedSecretIds);
           if (cov) {
             m.coverTarget = { x: cov.x, z: cov.z, obsId: cov.obsId, peekX: cov.peekX, peekZ: cov.peekZ };
             m.aiTacticState = 'seeking_cover';
@@ -5508,7 +6270,7 @@ export class GameEngine {
           if ((m.healChannelT || 0) % 24 === 0) {
             this.impactEvents.push({
               x: m.x3d,
-              y: getArenaFloorHeight(m.x3d, m.z3d) + 0.5,
+              y: this.floorY(m.x3d, m.z3d) + 0.5,
               z: m.z3d,
               color: '#4ade80',
               kind: 'heal_tick',
@@ -5522,7 +6284,7 @@ export class GameEngine {
             const fx = 510 + (m.x3d / 71) * 380;
             this.spawnFloatingText(fx, GROUND_Y - 115, t('engRecoveredFloat'), '#4ade80', 19);
           }
-          const targetFloorY = getArenaFloorHeight(m.x3d, m.z3d);
+          const targetFloorY = this.floorY(m.x3d, m.z3d);
           m.y3d = (m.y3d ?? targetFloorY) + (targetFloorY - (m.y3d ?? targetFloorY)) * 0.28;
           m.x = 510 + (m.x3d / 71) * 380;
           m.z = (m.z3d / 71) * 380;
@@ -5596,13 +6358,20 @@ export class GameEngine {
           }
         }
 
+        const stageDodgeMult =
+          this.castleStage <= 1 ? 0 : this.castleStage === 2 ? 0.55 : this.castleStage === 3 ? 1.0 : 1.20;
+        const stageBlockMult =
+          this.castleStage <= 1 ? 0.25 : this.castleStage === 2 ? 0.70 : this.castleStage === 3 ? 1.0 : 1.15;
+
         if (threatProj && threatProj.vel3d) {
           const isGuardFocus = m.type === 'skeleton_guard' || m.type === 'skeleton_mage';
           const roll = Math.random();
-          const dodgeCutoff = isGuardFocus ? tactics.dodgeChance * 0.62 : tactics.dodgeChance;
-          const blockCutoff = dodgeCutoff + (isGuardFocus ? tactics.blockChance * 1.15 : tactics.blockChance * 0.85);
+          const dodgeCutoff = (isGuardFocus ? tactics.dodgeChance * 0.62 : tactics.dodgeChance) * stageDodgeMult;
+          const blockCutoff =
+            dodgeCutoff +
+            (isGuardFocus ? tactics.blockChance * 1.15 : tactics.blockChance * 0.85) * stageBlockMult;
 
-          if (m.dodgeCd <= 0 && roll < dodgeCutoff) {
+          if (stageDodgeMult > 0 && m.dodgeCd <= 0 && roll < dodgeCutoff) {
             const vLen = Math.hypot(threatProj.vel3d.x, threatProj.vel3d.z) || 1;
             const pvx = threatProj.vel3d.x / vLen;
             const pvz = threatProj.vel3d.z / vLen;
@@ -5633,7 +6402,7 @@ export class GameEngine {
             m.dodgeCd = Math.max(m.dodgeCd, 22);
           }
         } else if ((playerCasting || playerAimedAtMe) && dist < 27) {
-          if (m.dodgeCd <= 0 && Math.random() < 0.036 * tactics.aiSpeed) {
+          if (stageDodgeMult > 0 && m.dodgeCd <= 0 && Math.random() < 0.036 * tactics.aiSpeed * stageDodgeMult) {
             const side: 1 | -1 = m.lastDodgeDir === 1 ? -1 : 1;
             m.lastDodgeDir = side;
             const dSpd = 0.6 + tactics.aiSpeed * 0.14;
@@ -5645,16 +6414,17 @@ export class GameEngine {
             const fx = 510 + (m.x3d / 71) * 380;
             this.spawnFloatingText(fx, GROUND_Y - 115, doBack ? t('engBackstepFloat') : t('engSkelDodgeFloat'), '#94a3b8', 17);
             Sound.tone(320, 0.07, 'sine', 0.07);
-          } else if (m.guardHp >= 16 && Math.random() < tactics.blockChance * 0.085) {
+          } else if (m.guardHp >= 16 && Math.random() < tactics.blockChance * 0.085 * stageBlockMult) {
             // Smart Guard: sudden snap shield against aimed reticle or winding cast
             m.blockingT = 30 + Math.round(tactics.aiSpeed * 12);
           }
         } else if (
+          stageDodgeMult > 0 &&
           m.dodgeCd <= 0 &&
           dist > 8.0 &&
           dist < 28 &&
           (m.type === 'skeleton_warrior' || m.type === 'skeleton_berserker') &&
-          (playerCasting || playerShieldBroken || Math.random() < 0.02 * tactics.aiSpeed)
+          (playerCasting || playerShieldBroken || Math.random() < 0.02 * tactics.aiSpeed * stageDodgeMult)
         ) {
           // Agile diagonal flanking dash to cut angles & pressure casting/broken player
           const side: 1 | -1 = m.lastDodgeDir === 1 ? -1 : 1;
@@ -5714,10 +6484,11 @@ export class GameEngine {
 
       const effSpd = m.spd * (0.84 + tactics.aiSpeed * 0.28);
       const walkRate = 0.105 * (effSpd / 0.12);
+      const mCurY = m.y3d ?? this.floorY(m.x3d, m.z3d);
 
       // Apply dodge impulse or counter lunge before regular movement
       if (m.dodgeT > 0 && (m.dodgeVx || m.dodgeVz)) {
-        const res = resolveCoverCollision(m.x3d + m.dodgeVx, m.z3d + m.dodgeVz, 1.15, 72);
+        const res = this.resolveCol(m.x3d + m.dodgeVx, m.z3d + m.dodgeVz, 1.15, this.boundLimit(), mCurY);
         m.x3d = res.x;
         m.z3d = res.z;
         m.dodgeVx *= 0.86;
@@ -5725,7 +6496,7 @@ export class GameEngine {
         m.moveBlend = Math.min(1, m.moveBlend + 0.12);
         m.walkCycle += walkRate * 1.4;
       } else if ((m.lungeVx || m.lungeVz) && m.attackT > 0) {
-        const res = resolveCoverCollision(m.x3d + (m.lungeVx || 0), m.z3d + (m.lungeVz || 0), 1.15, 72);
+        const res = this.resolveCol(m.x3d + (m.lungeVx || 0), m.z3d + (m.lungeVz || 0), 1.15, this.boundLimit(), mCurY);
         m.x3d = res.x;
         m.z3d = res.z;
         m.lungeVx = (m.lungeVx || 0) * 0.84;
@@ -5760,7 +6531,7 @@ export class GameEngine {
             this.spawnFloatingText(fx, GROUND_Y - 120, t('engPlus4BoltsFloat'), '#38bdf8', 21);
             this.impactEvents.push({
               x: m.x3d,
-              y: (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d)) + 1.4,
+              y: (m.y3d ?? this.floorY(m.x3d, m.z3d)) + 1.4,
               z: m.z3d,
               color: '#38bdf8',
               kind: 'ammo_pickup',
@@ -5774,18 +6545,20 @@ export class GameEngine {
           Sound.tone(420, 0.08, 'triangle', 0.07);
         } else if (rDist > 0.05) {
           const sprintSpd = effSpd * 1.52;
-          const res = resolveCoverCollision(
+          const res = this.resolveCol(
             m.x3d + (rDx / rDist) * sprintSpd + trapPushX,
             m.z3d + (rDz / rDist) * sprintSpd + trapPushZ,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
           if (res.collided) {
-            const steer = resolveCoverCollision(
+            const steer = this.resolveCol(
               m.x3d + (-(rDz / rDist) * m.orbitDir) * sprintSpd,
               m.z3d + ((rDx / rDist) * m.orbitDir) * sprintSpd,
               1.15,
-              72
+              this.boundLimit(),
+              mCurY
             );
             m.x3d = steer.x;
             m.z3d = steer.z;
@@ -5803,11 +6576,12 @@ export class GameEngine {
         const rz = -dirZ * 0.9 + (dirX * m.orbitDir) * 0.58;
         const rLen = Math.hypot(rx, rz) || 1;
         const retSpd = effSpd * 1.42;
-        const res = resolveCoverCollision(
+        const res = this.resolveCol(
           m.x3d + (rx / rLen) * retSpd + trapPushX,
           m.z3d + (rz / rLen) * retSpd + trapPushZ,
           1.15,
-          72
+          this.boundLimit(),
+          mCurY
         );
         m.x3d = res.x;
         m.z3d = res.z;
@@ -5827,7 +6601,7 @@ export class GameEngine {
         const cDx = m.coverTarget.x - m.x3d;
         const cDz = m.coverTarget.z - m.z3d;
         const cDist = Math.hypot(cDx, cDz);
-        const losHidden = !hasLineOfSight(m.x3d, m.z3d, px, pz);
+        const losHidden = !this.hasLos(m.x3d, m.z3d, px, pz);
         if (cDist < 2.6 || (losHidden && dist > 12)) {
           if ((m.healChargesLeft || 0) > 0 && m.hp / m.maxHp < 0.68) {
             m.aiTacticState = 'healing';
@@ -5842,18 +6616,20 @@ export class GameEngine {
           }
         } else if (cDist > 0.05) {
           const rushSpd = effSpd * 1.5;
-          const res = resolveCoverCollision(
+          const res = this.resolveCol(
             m.x3d + (cDx / cDist) * rushSpd + trapPushX,
             m.z3d + (cDz / cDist) * rushSpd + trapPushZ,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
           if (res.collided) {
-            const steer = resolveCoverCollision(
+            const steer = this.resolveCol(
               m.x3d + (-(cDz / cDist) * m.orbitDir) * rushSpd,
               m.z3d + ((cDx / cDist) * m.orbitDir) * rushSpd,
               1.15,
-              72
+              this.boundLimit(),
+              mCurY
             );
             m.x3d = steer.x;
             m.z3d = steer.z;
@@ -5881,7 +6657,7 @@ export class GameEngine {
         const pkDist = Math.hypot(pkDx, pkDz);
         if (pkDist > 1.8) {
           const pkSpd = effSpd * 1.35;
-          const res = resolveCoverCollision(m.x3d + (pkDx / pkDist) * pkSpd, m.z3d + (pkDz / pkDist) * pkSpd, 1.15, 72);
+          const res = this.resolveCol(m.x3d + (pkDx / pkDist) * pkSpd, m.z3d + (pkDz / pkDist) * pkSpd, 1.15, this.boundLimit(), mCurY);
           m.x3d = res.x;
           m.z3d = res.z;
           m.moveBlend = Math.min(1, m.moveBlend + 0.08);
@@ -5909,7 +6685,7 @@ export class GameEngine {
         const guardMove = m.isRanged ? (-dirZ * m.orbitDir * 0.55) : (dist > 4.2 ? dirX * 0.45 : 0);
         const guardMoveZ = m.isRanged ? (dirX * m.orbitDir * 0.55) : (dist > 4.2 ? dirZ * 0.45 : 0);
         if (guardMove !== 0 || guardMoveZ !== 0 || trapPushX !== 0 || trapPushZ !== 0) {
-          const res = resolveCoverCollision(m.x3d + guardMove * effSpd + trapPushX, m.z3d + guardMoveZ * effSpd + trapPushZ, 1.15, 72);
+          const res = this.resolveCol(m.x3d + guardMove * effSpd + trapPushX, m.z3d + guardMoveZ * effSpd + trapPushZ, 1.15, this.boundLimit(), mCurY);
           m.x3d = res.x;
           m.z3d = res.z;
           m.moveBlend = Math.min(0.55, m.moveBlend + 0.06);
@@ -5947,8 +6723,8 @@ export class GameEngine {
         const dur = Math.max(1, m.attackDuration || 42);
         const hitFrame = Math.floor(dur * 0.42);
         const pY3d = (this.p1.y || 0) * 0.10;
-        const mY3d = m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d);
-        const inMeleeReach = dist <= 2.0 && Math.abs(pY3d - mY3d) <= 2.4 && hasLineOfSight(m.x3d, m.z3d, px, pz);
+        const mY3d = m.y3d ?? this.floorY(m.x3d, m.z3d);
+        const inMeleeReach = dist <= 2.0 && Math.abs(pY3d - mY3d) <= 2.4 && this.hasLos(m.x3d, m.z3d, px, pz);
         if (m.attackT === hitFrame && inMeleeReach && this.p1.hp > 0 && this.p1.buffInvul <= 0) {
           const sparkX = (px + m.x3d) * 0.5;
           const sparkZ = (pz + m.z3d) * 0.5;
@@ -6029,8 +6805,8 @@ export class GameEngine {
         moveZ /= mLen;
         const rawX = m.x3d + moveX * effSpd * 0.9 + trapPushX;
         const rawZ = m.z3d + moveZ * effSpd * 0.9 + trapPushZ;
-        const resolved = resolveCoverCollision(rawX, rawZ, 1.15, 70);
-        if (resolved.collided || Math.abs(rawX) > 68 || Math.abs(rawZ) > 68) {
+        const resolved = this.resolveCol(rawX, rawZ, 1.15, Math.max(20, this.boundLimit() - 3), mCurY);
+        if (resolved.collided || Math.abs(rawX) > this.boundLimit() - 5 || Math.abs(rawZ) > this.boundLimit() - 5) {
           m.orbitDir = m.orbitDir === 1 ? -1 : 1;
         }
         m.x3d = resolved.x;
@@ -6039,11 +6815,12 @@ export class GameEngine {
         m.walkCycle += walkRate * 0.92;
       } else if (m.aiState === 'recover') {
         if (dist < 4.8 && dist > 0.01) {
-          const resolved = resolveCoverCollision(
+          const resolved = this.resolveCol(
             m.x3d - (dx / dist) * effSpd * 0.6 + trapPushX,
             m.z3d - (dz / dist) * effSpd * 0.6 + trapPushZ,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
           m.x3d = resolved.x;
           m.z3d = resolved.z;
@@ -6059,7 +6836,7 @@ export class GameEngine {
         const isCrossbow = m.type === 'skeleton_crossbow';
         const hasAmmo = !isCrossbow || (m.ammo ?? 0) > 0;
 
-        if (hasAmmo && m.cd <= 0 && dist < 44 && dist > 4.8 && hasLineOfSight(m.x3d, m.z3d, px, pz)) {
+        if (hasAmmo && m.cd <= 0 && dist < 44 && dist > 4.8 && this.hasLos(m.x3d, m.z3d, px, pz)) {
           if (isCrossbow) {
             const rDur = Math.max(26, Math.round(36 / Math.max(0.9, tactics.aiSpeed)));
             m.reloadMaxT = rDur;
@@ -6072,30 +6849,34 @@ export class GameEngine {
           }
           m.moveBlend = Math.max(0, m.moveBlend - 0.14);
         } else if (dist < pref - 4.5 && dist > 0.01) {
-          const resolved = resolveCoverCollision(
+          const resolved = this.resolveCol(
             m.x3d - dirX * effSpd * 0.9 + trapPushX,
             m.z3d - dirZ * effSpd * 0.9 + trapPushZ,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
           m.x3d = resolved.x;
           m.z3d = resolved.z;
           m.moveBlend = Math.min(0.92, m.moveBlend + 0.06);
           m.walkCycle += walkRate * 0.92;
         } else if (dist > pref + 4.5) {
-          const resolved = resolveCoverCollision(
+          const resolved = this.resolveCol(
             m.x3d + dirX * effSpd + trapPushX,
             m.z3d + dirZ * effSpd + trapPushZ,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
           if (resolved.collided) {
-            const steer = resolveCoverCollision(
+            const steer = this.resolveCol(
               m.x3d + (-dirZ * m.orbitDir) * effSpd * 0.9,
               m.z3d + (dirX * m.orbitDir) * effSpd * 0.9,
               1.15,
-              72
+              this.boundLimit(),
+              mCurY
             );
+            if (steer.collided) m.orbitDir = m.orbitDir === 1 ? -1 : 1;
             m.x3d = steer.x;
             m.z3d = steer.z;
           } else {
@@ -6109,8 +6890,8 @@ export class GameEngine {
           const tanZ = dirX * m.orbitDir;
           const rawX = m.x3d + tanX * effSpd * 0.85 + trapPushX;
           const rawZ = m.z3d + tanZ * effSpd * 0.85 + trapPushZ;
-          const resolved = resolveCoverCollision(rawX, rawZ, 1.15, 70);
-          if (resolved.collided || Math.abs(rawX) > 68 || Math.abs(rawZ) > 68) {
+          const resolved = this.resolveCol(rawX, rawZ, 1.15, Math.max(20, this.boundLimit() - 3), mCurY);
+          if (resolved.collided || Math.abs(rawX) > this.boundLimit() - 5 || Math.abs(rawZ) > this.boundLimit() - 5) {
             m.orbitDir = m.orbitDir === 1 ? -1 : 1;
           }
           m.x3d = resolved.x;
@@ -6118,7 +6899,7 @@ export class GameEngine {
           m.moveBlend = Math.min(0.8, m.moveBlend + 0.05);
           m.walkCycle += walkRate * 0.85;
         }
-      } else if (dist > 2.0 || Math.abs((this.p1.y || 0) * 0.10 - (m.y3d ?? getArenaFloorHeight(m.x3d, m.z3d))) > 2.4 || !hasLineOfSight(m.x3d, m.z3d, px, pz)) {
+      } else if (dist > 2.0 || Math.abs((this.p1.y || 0) * 0.10 - (m.y3d ?? this.floorY(m.x3d, m.z3d))) > 2.4 || !this.hasLos(m.x3d, m.z3d, px, pz)) {
         let sepX = 0;
         let sepZ = 0;
         for (let j = 0; j < this.enemyMinions.length; j++) {
@@ -6139,19 +6920,22 @@ export class GameEngine {
         const advX = dirX + (-dirZ * flankWeave);
         const advZ = dirZ + (dirX * flankWeave);
         const advLen = Math.hypot(advX, advZ) || 1;
-        const resolved = resolveCoverCollision(
+        const resolved = this.resolveCol(
           m.x3d + (advX / advLen) * effSpd + sepX + trapPushX,
           m.z3d + (advZ / advLen) * effSpd + sepZ + trapPushZ,
           1.15,
-          72
+          this.boundLimit(),
+          mCurY
         );
         if (resolved.collided) {
-          const steer = resolveCoverCollision(
+          const steer = this.resolveCol(
             resolved.x + (-dirZ * m.orbitDir) * effSpd * 0.95,
             resolved.z + (dirX * m.orbitDir) * effSpd * 0.95,
             1.15,
-            72
+            this.boundLimit(),
+            mCurY
           );
+          if (steer.collided) m.orbitDir = m.orbitDir === 1 ? -1 : 1;
           m.x3d = steer.x;
           m.z3d = steer.z;
         } else {
@@ -6187,7 +6971,7 @@ export class GameEngine {
         }
       }
 
-      const targetFloorY = getArenaFloorHeight(m.x3d, m.z3d);
+      const targetFloorY = this.floorY(m.x3d, m.z3d);
       m.y3d = (m.y3d ?? targetFloorY) + (targetFloorY - (m.y3d ?? targetFloorY)) * 0.28;
       m.x = 510 + (m.x3d / 71) * 380;
       m.z = (m.z3d / 71) * 380;
@@ -6234,7 +7018,7 @@ export class GameEngine {
           const pz = ((this.p1 as any).z3d as number) ?? 0;
           this.impactEvents.push({
             x: px,
-            y: getArenaFloorHeight(px, pz),
+            y: this.floorY(px, pz),
             z: pz,
             color: '#fde047',
             kind: 'enlightenment',
@@ -6553,13 +7337,13 @@ export class GameEngine {
     if (this.is3DMode && this.p1) {
       const px = ((this.p1 as any).x3d as number) ?? -20;
       const pz = ((this.p1 as any).z3d as number) ?? 0;
-      const pFloor = getArenaFloorHeight(px, pz);
+      const pFloor = this.floorY(px, pz);
       const ox = px + Math.cos(this.time * 0.04) * 3.4;
       const oy = pFloor + 4.0;
       const oz = pz + Math.sin(this.time * 0.04) * 3.4;
       const tx = tgt.isMinion && tgt.minion ? tgt.minion.x3d : (((this.p2 as any)?.x3d as number) ?? 26);
       const tz = tgt.isMinion && tgt.minion ? tgt.minion.z3d : (((this.p2 as any)?.z3d as number) ?? 0);
-      const ty = getArenaFloorHeight(tx, tz) + 2.4;
+      const ty = this.floorY(tx, tz) + 2.4;
       const dx = tx - ox;
       const dy = ty - oy;
       const dz = tz - oz;
@@ -6816,6 +7600,32 @@ export class GameEngine {
   private checkWin() {
     if (!this.running || this.winner || !this.p1 || !this.p2) return;
     const enemyDefeated = !this.p2.waitingInAmbush && this.p2.hp <= 0;
+
+    // In 3D Citadel Stage 4, defeating the Citadel Boss opens the Iron Exit Gate to Stage 5 (Free World)
+    if (this.is3DMode && this.castleStage === 4 && enemyDefeated && this.p1.hp > 0 && !this.hallBossDefeated) {
+      this.hallBossDefeated = true;
+      this.p2.waitingInAmbush = true;
+      const diff = DIFFICULTIES[this.save.difficulty || 'normal'] || DIFFICULTIES.normal;
+      const bossReward = Math.round(140 * diff.reward);
+      this.save.coins += bossReward;
+      this.save.totalWins++;
+      this.save.currentStreak = (this.save.currentStreak || 0) + 1;
+      if (this.save.currentStreak > (this.save.bestStreak || 0)) {
+        this.save.bestStreak = this.save.currentStreak;
+      }
+      this.save.unlockedFreeWorld = true;
+      this.addXP(240);
+      this.trackQuest('win2', 1);
+      this.advanceStoryQuest('archmage_trial', 1, true);
+      Sound.victory();
+      this.onKillFeed?.(t('engBossDefeatedGateFreeWorld', { reward: bossReward }), '#fbbf24');
+      this.triggerHallGateSequence();
+      this.notifySave('boss_gate_open');
+      this.checkAchievements();
+      this.onStateChange?.();
+      return;
+    }
+
     if (this.p1.hp <= 0 || enemyDefeated) {
       this.running = false;
       this.paused = true;

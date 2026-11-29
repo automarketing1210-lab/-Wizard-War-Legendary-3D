@@ -808,6 +808,60 @@ export interface TranslationsDict {
   heroNoGearYet: string;
   storyQuestDoneBadge: string;
   storyQuestReward: string;
+  hudTombOpen: string;
+  hudTombLocked: string;
+  hudGateOpenHint: string;
+  hudKeysCount: string;
+  hudSecretSwitchOpen: string;
+  hudWelkyndUse: string;
+  hudVarlaUse: string;
+  dailyCalendarTitle: string;
+  dailyCalendarSubtitle: string;
+  dailyCalendarCycleLabel: string;
+  dailyCalendarProgressLabel: string;
+  dailyCalendarDayLabel: string;
+  dailyCalendarReadyLabel: string;
+  dailyCalendarClaimedLabel: string;
+  dailyCalendarClaimBtn: string;
+  dailyCalendarClaim2xBtn: string;
+  dailyCalendarTomorrow: string;
+  dailyCalendarToast: string;
+  dailyMilestoneWind: string;
+  dailyMilestonePerk: string;
+  dailyMilestoneArcane: string;
+  dailyMilestoneReliquary: string;
+  engSecretWallFeed: string;
+  engSecretWallFloat: string;
+  engWelkyndFeed: string;
+  engVarlaFeed: string;
+  engPendulumHitFeed: string;
+  menuStartCastle: string;
+  menuEnterFreeWorld: string;
+  npcVoiceReplay: string;
+  npcVoiceMute: string;
+  npcVoiceOn: string;
+  minimapHallTag: string;
+  minimapFreeWorldTag: string;
+  engSarcophagusOpenFeed: string;
+  engRubbleCrawlFeed: string;
+  engGateRisingFeed: string;
+  engGateRisingFloat: string;
+  engGateOpeningShort: string;
+  engAllGuardsSlainGateFeed: string;
+  engCryptKeyDroppedFloat: string;
+  engCryptKeyDroppedFeed: string;
+  engCryptKeyPickedFloat: string;
+  engCryptKeyPickedFeed: string;
+  engCryptKeyItemLabel: string;
+  engOpenMainTombLabel: string;
+  engMainTombLockedLabel: string;
+  engNeedCryptKeyFloat: string;
+  engNeedCryptKeyFeed: string;
+  engMainTombRewardFloat: string;
+  engMainTombRewardFeed: string;
+  engTombSpiritBlessingFloat: string;
+  engTombSpiritBlessingFeed: string;
+  engBossDefeatedGateFreeWorld: string;
 }
 
 const RU: TranslationsDict = {
@@ -1236,7 +1290,7 @@ const RU: TranslationsDict = {
   engStanceSwordFeed: '⚔ СТОЙКА: КЛИНОК',
   engStanceStaffFeed: '🪄 СТОЙКА: ПОСОХ',
   engGuardsApproaching: 'Приближение стражи...',
-  engSilentArenaFeed: '🌫 На арене тишина... скоро вспыхнет один из рунных порталов!',
+  engSilentArenaFeed: '🌫 В коридорах крепости гулкая тишина... слышен шорох древних гробниц и каменных завалов!',
   engBossBanner: '⚔ БОСС: {name}',
   engContinueBossFeed: '▶ Бой продолжен: финальная дуэль на арене!',
   engContinueWaveFeed: '▶ Продолжение боя: волна {wave}/{total}',
@@ -1460,7 +1514,61 @@ const RU: TranslationsDict = {
   heroFuseNeed2: 'Нужно 2 шт.',
   heroNoGearYet: 'Побеждайте скелетов и говорите с магами стихий, чтобы собрать мечи, щиты и карты!',
   storyQuestDoneBadge: '✓ Выполнено',
-  storyQuestReward: 'Награда: +{coins} 🪙 · +{xp} XP'
+  storyQuestReward: 'Награда: +{coins} 🪙 · +{xp} XP',
+  hudTombOpen: '[E] Открыть Главную гробницу',
+  hudTombLocked: '[🔒] Нужен Ключ стража',
+  hudGateOpenHint: '🚪 Железные врата подняты! Пройдите на север → {next}',
+  hudKeysCount: '🗝️ Ключи: {count}',
+  hudSecretSwitchOpen: '[E] Нажать тайный кирпич: {label}',
+  hudWelkyndUse: '[E] Поглотить Камень Велкинда (Мана)',
+  hudVarlaUse: '[E] Поглотить Камень Варлы (HP + Мана + Сила)',
+  dailyCalendarTitle: 'Календарь наград · 30 дней',
+  dailyCalendarSubtitle: 'Мягкая серия: пропуск дня не сбрасывает прогресс. Супер-бонусы на 7, 14, 21 и 30 день.',
+  dailyCalendarCycleLabel: 'Цикл {cycle}',
+  dailyCalendarProgressLabel: '{day}/30 получено',
+  dailyCalendarDayLabel: 'День {day}',
+  dailyCalendarReadyLabel: 'Доступно',
+  dailyCalendarClaimedLabel: 'Получено',
+  dailyCalendarClaimBtn: 'Забрать',
+  dailyCalendarClaim2xBtn: 'Забрать ×2 · Реклама',
+  dailyCalendarTomorrow: 'Награда на сегодня получена — возвращайтесь завтра',
+  dailyCalendarToast: 'Награда дня: +{coins} 🪙',
+  dailyMilestoneWind: 'Стихия Ветра (или +350 🪙)',
+  dailyMilestonePerk: '+1 Очко перка и +1 LP',
+  dailyMilestoneArcane: 'Стихия Арканы (или +600 🪙)',
+  dailyMilestoneReliquary: 'Реликварий Архимага',
+  engSecretWallFeed: '🧱 Потайной механизм щёлкнул — каменная стена сдвигается!',
+  engSecretWallFloat: '🧱 ПОТАЙНОЙ ХОД ОТКРЫТ!',
+  engWelkyndFeed: '💠 Камень Велкинда восстановил вашу ману и усилил заклинания!',
+  engVarlaFeed: '✨ Камень Варлы полностью восстановил здоровье, ману и даровал мощь!',
+  engPendulumHitFeed: '🪓 Вы попали под маятниковое лезвие ловушки (-{dmg} HP)!',
+  menuStartCastle: '⚔️ Начать в Замке (Зал I)',
+  menuEnterFreeWorld: '🌲 Свободный мир Миртаны',
+  npcVoiceReplay: '🔊 Озвучить',
+  npcVoiceMute: '🔇 Тихо',
+  npcVoiceOn: '🔊 Голос',
+  minimapHallTag: 'Зал {stage}/4',
+  minimapFreeWorldTag: 'Свободный мир',
+  engSarcophagusOpenFeed: '⚰️ Из саркофага поднимается страж: {name}!',
+  engRubbleCrawlFeed: '🪨 Из каменного завала выползает страж: {name}!',
+  engGateRisingFeed: '⛓️ Железные врата со скрежетом поднимаются! Пройдите на север: {next}',
+  engGateRisingFloat: '⛓️ ВРАТА ПОДНИМАЮТСЯ!',
+  engGateOpeningShort: 'Подъём врат...',
+  engAllGuardsSlainGateFeed: '🔓 Все стражи повержены — железные врата зала открываются!',
+  engCryptKeyDroppedFloat: '🗝️ КЛЮЧ ГРОБНИЦЫ!',
+  engCryptKeyDroppedFeed: '🗝️ Со скелета выпал золотой Ключ от Главной гробницы!',
+  engCryptKeyPickedFloat: '🗝️ +1 Ключ гробницы!',
+  engCryptKeyPickedFeed: '🗝️ Ключ получен! Откройте Главную гробницу на севере [E].',
+  engCryptKeyItemLabel: 'Ключ от Главной гробницы',
+  engOpenMainTombLabel: 'Открыть Главную гробницу',
+  engMainTombLockedLabel: 'Главная гробница (нужен Ключ)',
+  engNeedCryptKeyFloat: '🔒 Нужен Ключ со скелета!',
+  engNeedCryptKeyFeed: '🔒 Главная гробница заперта. Подберите золотой Ключ с павшего скелета!',
+  engMainTombRewardFloat: '⚰️ РЕЛИКВИЯ ГРОБНИЦЫ! +{coins}🪙',
+  engMainTombRewardFeed: '⚰️ Главная гробница открыта: {item}, посох ур.{wand}, зелья и свиток (+{coins}🪙, +{xp} XP)',
+  engTombSpiritBlessingFloat: '👻 ДУХ СТРАЖА БЛАГОСЛОВИЛ ТЕБЯ! +{xp} XP',
+  engTombSpiritBlessingFeed: '✨ Дух древнего стража явился в луче света! Дары вылетели на пол, посох ур.{wand}, +{coins}🪙, +{xp} XP!',
+  engBossDefeatedGateFreeWorld: '👑 Босс Цитадели повержен! Ворота в Свободный мир открыты (+{reward}🪙)!'
 };
 
 const EN: TranslationsDict = {
@@ -1889,7 +1997,7 @@ const EN: TranslationsDict = {
   engStanceSwordFeed: '⚔ STANCE: BLADE',
   engStanceStaffFeed: '🪄 STANCE: STAFF',
   engGuardsApproaching: 'Guards approaching...',
-  engSilentArenaFeed: '🌫 Silence falls over the arena... a runic portal is about to ignite!',
+  engSilentArenaFeed: '🌫 Silence echoes through the keep... ancient tombs and stone rubble stir!',
   engBossBanner: '⚔ BOSS: {name}',
   engContinueBossFeed: '▶ Battle resumed: final arena duel!',
   engContinueWaveFeed: '▶ Battle resumed: wave {wave}/{total}',
@@ -2113,7 +2221,61 @@ const EN: TranslationsDict = {
   heroFuseNeed2: 'Need 2×',
   heroNoGearYet: 'Defeat skeletons and talk to Elemental Mages to collect swords, shields, and cards!',
   storyQuestDoneBadge: '✓ Completed',
-  storyQuestReward: 'Reward: +{coins} 🪙 · +{xp} XP'
+  storyQuestReward: 'Reward: +{coins} 🪙 · +{xp} XP',
+  hudTombOpen: '[E] Open Grand Main Tomb',
+  hudTombLocked: '[🔒] Guardian Key Required',
+  hudGateOpenHint: '🚪 Iron Gate Raised! Walk North → {next}',
+  hudKeysCount: '🗝️ Keys: {count}',
+  hudSecretSwitchOpen: '[E] Press Hidden Brick: {label}',
+  hudWelkyndUse: '[E] Absorb Welkynd Stone (Mana)',
+  hudVarlaUse: '[E] Absorb Varla Stone (HP + Mana + Surge)',
+  dailyCalendarTitle: '30-Day Daily Rewards',
+  dailyCalendarSubtitle: 'Soft streak: missed days never reset your progress. Milestone rewards on Days 7, 14, 21 & 30.',
+  dailyCalendarCycleLabel: 'Cycle {cycle}',
+  dailyCalendarProgressLabel: '{day}/30 claimed',
+  dailyCalendarDayLabel: 'Day {day}',
+  dailyCalendarReadyLabel: 'Ready',
+  dailyCalendarClaimedLabel: 'Claimed',
+  dailyCalendarClaimBtn: 'Claim',
+  dailyCalendarClaim2xBtn: 'Claim ×2 · Watch Ad',
+  dailyCalendarTomorrow: 'Today’s reward claimed — come back tomorrow',
+  dailyCalendarToast: 'Daily reward: +{coins} 🪙',
+  dailyMilestoneWind: 'Wind Spell (or +350 🪙)',
+  dailyMilestonePerk: '+1 Perk & +1 LP',
+  dailyMilestoneArcane: 'Arcane Spell (or +600 🪙)',
+  dailyMilestoneReliquary: 'Archmage Reliquary',
+  engSecretWallFeed: '🧱 Hidden masonry clicks — a secret stone wall slides open!',
+  engSecretWallFloat: '🧱 SECRET PASSAGE OPENED!',
+  engWelkyndFeed: '💠 Welkynd Stone restored your Mana and empowered your spells!',
+  engVarlaFeed: '✨ Varla Stone fully restored Health & Mana with Arcane Surge!',
+  engPendulumHitFeed: '🪓 Struck by swinging pendulum blade (-{dmg} HP)!',
+  menuStartCastle: '⚔️ Enter Citadel (Hall I)',
+  menuEnterFreeWorld: '🌲 Free World of Myrtana',
+  npcVoiceReplay: '🔊 Speak',
+  npcVoiceMute: '🔇 Muted',
+  npcVoiceOn: '🔊 Voice',
+  minimapHallTag: 'Hall {stage}/4',
+  minimapFreeWorldTag: 'Free World',
+  engSarcophagusOpenFeed: '⚰️ Guardian rises from sarcophagus: {name}!',
+  engRubbleCrawlFeed: '🪨 Guardian crawls from collapsed rubble: {name}!',
+  engGateRisingFeed: '⛓️ Iron portcullis rises! Walk North to {next}',
+  engGateRisingFloat: '⛓️ GATE RISING!',
+  engGateOpeningShort: 'Raising Gate...',
+  engAllGuardsSlainGateFeed: '🔓 All guardians slain — the iron gate is rising!',
+  engCryptKeyDroppedFloat: '🗝️ CRYPT KEY!',
+  engCryptKeyDroppedFeed: '🗝️ A skeleton dropped the golden Grand Tomb Key!',
+  engCryptKeyPickedFloat: '🗝️ +1 Crypt Key!',
+  engCryptKeyPickedFeed: '🗝️ Crypt Key found! Open the northern Grand Tomb [E].',
+  engCryptKeyItemLabel: 'Grand Tomb Key',
+  engOpenMainTombLabel: 'Open Grand Main Tomb',
+  engMainTombLockedLabel: 'Grand Main Tomb (Need Key)',
+  engNeedCryptKeyFloat: '🔒 Requires Guardian Key!',
+  engNeedCryptKeyFeed: '🔒 The Grand Tomb is sealed. Loot the golden Key from a fallen skeleton!',
+  engMainTombRewardFloat: '⚰️ TOMB RELIC! +{coins}🪙',
+  engMainTombRewardFeed: '⚰️ Grand Tomb opened: {item}, Wand Lv.{wand}, potions & scroll (+{coins}🪙, +{xp} XP)',
+  engTombSpiritBlessingFloat: '👻 GUARDIAN SPIRIT BLESSING! +{xp} XP',
+  engTombSpiritBlessingFeed: '✨ An Ancient Guardian Spirit rose in golden light! 3D relics burst onto the floor, Wand Lv.{wand}, +{coins}🪙, +{xp} XP!',
+  engBossDefeatedGateFreeWorld: '👑 Citadel Boss defeated! Gate to the Free World of Myrtana raised (+{reward}🪙)!'
 };
 
 const ZH: TranslationsDict = {
@@ -2542,7 +2704,7 @@ const ZH: TranslationsDict = {
   engStanceSwordFeed: '⚔ 姿态：战剑',
   engStanceStaffFeed: '🪄 姿态：法杖',
   engGuardsApproaching: '守卫正在逼近...',
-  engSilentArenaFeed: '🌫 竞技场一片寂静……符文传送门即将亮起！',
+  engSilentArenaFeed: '🌫 古堡走廊一片寂静……石棺与坍塌石堆正缓缓苏醒！',
   engBossBanner: '⚔ 首领：{name}',
   engContinueBossFeed: '▶ 战斗继续：竞技场最终决战！',
   engContinueWaveFeed: '▶ 战斗继续：第 {wave}/{total} 波',
@@ -2766,7 +2928,61 @@ const ZH: TranslationsDict = {
   heroFuseNeed2: '需要 2 件',
   heroNoGearYet: '击败骷髅守卫并与元素法师对话即可收集宝剑、盾牌与魔法卡牌！',
   storyQuestDoneBadge: '✓ 已完成',
-  storyQuestReward: '奖励：+{coins} 🪙 · +{xp} XP'
+  storyQuestReward: '奖励：+{coins} 🪙 · +{xp} XP',
+  hudTombOpen: '[E] 开启主陵墓石棺',
+  hudTombLocked: '[🔒] 需要守卫钥匙',
+  hudGateOpenHint: '🚪 铁门已升起！向北前往 → {next}',
+  hudKeysCount: '🗝️ 钥匙: {count}',
+  hudSecretSwitchOpen: '[E] 按下秘密机关砖：{label}',
+  hudWelkyndUse: '[E] 吸收威肯德魔石（恢复法力）',
+  hudVarlaUse: '[E] 吸收瓦拉圣石（全额恢复+强效）',
+  dailyCalendarTitle: '30日每日奖励日历',
+  dailyCalendarSubtitle: '温和连签：漏签不会清零进度。第 7、14、21、30 天可获里程碑大奖。',
+  dailyCalendarCycleLabel: '第 {cycle} 轮',
+  dailyCalendarProgressLabel: '已领 {day}/30',
+  dailyCalendarDayLabel: '第 {day} 天',
+  dailyCalendarReadyLabel: '可领取',
+  dailyCalendarClaimedLabel: '已领取',
+  dailyCalendarClaimBtn: '领取',
+  dailyCalendarClaim2xBtn: '双倍领取 · 看广告',
+  dailyCalendarTomorrow: '今日奖励已领取 — 明天再来吧',
+  dailyCalendarToast: '每日奖励：+{coins} 🪙',
+  dailyMilestoneWind: '风系魔法（或 +350 🪙）',
+  dailyMilestonePerk: '+1 天赋点 & +1 LP',
+  dailyMilestoneArcane: '奥术魔法（或 +600 🪙）',
+  dailyMilestoneReliquary: '大法师圣物匣',
+  engSecretWallFeed: '🧱 隐藏砖块机关响动 — 秘密石门缓缓移开！',
+  engSecretWallFloat: '🧱 发现隐藏密道！',
+  engWelkyndFeed: '💠 威肯德魔石为你恢复了法力并强化法术！',
+  engVarlaFeed: '✨ 瓦拉圣石全面恢复了生命与法力！',
+  engPendulumHitFeed: '🪓 被摆锤利刃陷阱击中（-{dmg} HP）！',
+  menuStartCastle: '⚔️ 进入城堡（第一大厅）',
+  menuEnterFreeWorld: '🌲 自由世界·米尔塔纳',
+  npcVoiceReplay: '🔊 朗读',
+  npcVoiceMute: '🔇 静音',
+  npcVoiceOn: '🔊 语音',
+  minimapHallTag: '第 {stage}/4 厅',
+  minimapFreeWorldTag: '自由世界',
+  engSarcophagusOpenFeed: '⚰️ 石棺守卫苏醒：{name}！',
+  engRubbleCrawlFeed: '🪨 守卫从坍塌石堆中爬出：{name}！',
+  engGateRisingFeed: '⛓️ 铁栅栏大门缓缓升起！向北前往：{next}',
+  engGateRisingFloat: '⛓️ 铁门升起！',
+  engGateOpeningShort: '正在升起大门...',
+  engAllGuardsSlainGateFeed: '🔓 五名守卫已全部击败 — 铁大门正在开启！',
+  engCryptKeyDroppedFloat: '🗝️ 地穴钥匙！',
+  engCryptKeyDroppedFeed: '🗝️ 骷髅掉落了金色主陵墓钥匙！',
+  engCryptKeyPickedFloat: '🗝️ +1 地穴钥匙！',
+  engCryptKeyPickedFeed: '🗝️ 获得钥匙！前往北侧按 [E] 开启主石棺。',
+  engCryptKeyItemLabel: '主陵墓钥匙',
+  engOpenMainTombLabel: '开启主陵墓石棺',
+  engMainTombLockedLabel: '主陵墓石棺（需要钥匙）',
+  engNeedCryptKeyFloat: '🔒 需要骷髅守卫钥匙！',
+  engNeedCryptKeyFeed: '🔒 主石棺已封印。请先击败骷髅拾取金色钥匙！',
+  engMainTombRewardFloat: '⚰️ 石棺秘宝！+{coins}🪙',
+  engMainTombRewardFeed: '⚰️ 主石棺已开启：{item}、法杖 Lv.{wand}、药水与卷轴 (+{coins}🪙, +{xp} XP)',
+  engTombSpiritBlessingFloat: '👻 守护灵降下祝福！+{xp} XP',
+  engTombSpiritBlessingFeed: '✨ 古老守护灵在金光中升起！秘宝散落地面，法杖 Lv.{wand}，+{coins}🪙，+{xp} XP！',
+  engBossDefeatedGateFreeWorld: '👑 城堡首领已击败！通往自由世界的大门已开启 (+{reward}🪙)！'
 };
 
 export type TranslationKey = keyof TranslationsDict;

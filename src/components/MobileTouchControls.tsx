@@ -391,11 +391,13 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
           >
             {nearbyLoot.kind === 'chest'
               ? t('mobileOpenChest')
-              : nearbyLoot.kind === 'npc'
-                ? t('mobileNpcTalk', { label: nearbyLoot.label })
-                : nearbyLoot.kind === 'drop'
-                  ? t('mobilePickupLoot', { label: nearbyLoot.label })
-                  : `🦴 ${nearbyLoot.label}`}
+              : nearbyLoot.kind === 'tomb'
+                ? `⚰️ ${nearbyLoot.label}`
+                : nearbyLoot.kind === 'npc'
+                  ? t('mobileNpcTalk', { label: nearbyLoot.label })
+                  : nearbyLoot.kind === 'drop'
+                    ? t('mobilePickupLoot', { label: nearbyLoot.label })
+                    : `🦴 ${nearbyLoot.label}`}
           </button>
         )}
 

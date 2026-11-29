@@ -258,6 +258,31 @@ class SoundManager {
     this.tone(587.33, 0.2, 'sine', 0.09, 0.07);
   }
 
+  public secretWall(srcX?: number, srcZ?: number) {
+    const sp = this.computeSpatial(srcX, srcZ, 48);
+    const v = Math.max(0.35, sp.vol);
+    this.tone(74, 0.55, 'sawtooth', 0.14 * v, 0, sp.pan, 48);
+    this.tone(112, 0.48, 'triangle', 0.12 * v, 0.04, sp.pan, 68);
+    this.noiseBurst(0.55, 'lowpass', 360, 0.16 * v, sp.pan, 1.4, 0.02);
+    this.tone(330, 0.18, 'sine', 0.09 * v, 0.35, sp.pan, 495);
+  }
+
+  public crystalChime(isVarla = false, srcX?: number, srcZ?: number) {
+    const sp = this.computeSpatial(srcX, srcZ, 44);
+    const v = Math.max(0.4, sp.vol);
+    const freqs = isVarla ? [587.33, 880, 1174.66, 1760] : [523.25, 783.99, 1046.5, 1567.98];
+    freqs.forEach((f, i) => {
+      this.tone(f, 0.38, 'sine', 0.12 * v, i * 0.055, sp.pan);
+    });
+  }
+
+  public trapBlade(srcX?: number, srcZ?: number) {
+    const sp = this.computeSpatial(srcX, srcZ, 34);
+    if (sp.vol <= 0.05) return;
+    this.noiseBurst(0.18, 'bandpass', 920, 0.09 * sp.vol, sp.pan, 2.0);
+    this.tone(240, 0.12, 'triangle', 0.05 * sp.vol, 0, sp.pan, 110);
+  }
+
   public skyrimSkillUp() {
     this.tone(70, 0.8, 'sine', 0.28);
     [220, 277.18, 329.63, 440].forEach((f, i) => this.tone(f, 0.9, 'triangle', 0.16, i * 0.08));
@@ -360,6 +385,19 @@ class SoundManager {
   public stoneImpact() {
     this.tone(160, 0.07, 'triangle', 0.09);
     this.tone(95, 0.10, 'sine', 0.07, 0.02);
+  }
+
+  public tombAwaken() {
+    this.tone(72, 0.45, 'triangle', 0.14);
+    this.tone(112, 0.36, 'sawtooth', 0.07, 0.05);
+    this.tone(58, 0.55, 'sine', 0.14, 0.12);
+  }
+
+  public rubbleCrumble() {
+    this.tone(98, 0.24, 'triangle', 0.12);
+    this.tone(145, 0.14, 'square', 0.06, 0.05);
+    this.tone(82, 0.30, 'triangle', 0.10, 0.14);
+    this.tone(190, 0.10, 'triangle', 0.06, 0.22);
   }
 
   public combo() {

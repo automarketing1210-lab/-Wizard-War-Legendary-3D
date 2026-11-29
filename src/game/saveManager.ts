@@ -28,6 +28,7 @@ import {
   getLocationInfo,
   getQuestText
 } from './i18nCatalogs';
+import { createDefaultDailyRewards, getLocalDateKey, normalizeDailyRewards } from './dailyRewards';
 import {
   createDefaultStoryQuests,
   DEFAULT_HERO_SKILLS,
@@ -270,7 +271,7 @@ export function getDefaultSave(lang?: GameLanguage): GameSave {
 
   return {
     nickname: getDefaultNickname(lang),
-    coins: 100,
+    coins: 20,
     playerLevel: 1,
     playerXP: 0,
     difficulty: 'normal',
@@ -293,10 +294,10 @@ export function getDefaultSave(lang?: GameLanguage): GameSave {
     armor: { boots: 0, cloak: 0, ring: 0, amulet: 0 },
     inventory: {
       wand: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 0 },
-      potion: { 1: 3, 2: 0, 3: 0 }
+      potion: { 1: 1, 2: 0, 3: 0 }
     },
     unlocked: {
-      spells: { fire: true, ice: true, lightning: true, wind: false, poison: false, arcane: false },
+      spells: { fire: true, ice: true, lightning: false, wind: false, poison: false, arcane: false },
       wands: { 1: true, 2: false, 3: false, 4: false, 5: false },
       armor: {
         boots: { 1: false, 2: false, 3: false, 4: false },
@@ -310,6 +311,7 @@ export function getDefaultSave(lang?: GameLanguage): GameSave {
     },
     pets: { bat: 0, cat: 0, zombie: 0, snake: 0, dragon: 0 },
     daily: { last: '', streak: 0, adDoubledDate: '' },
+    dailyRewards: createDefaultDailyRewards(),
     monthly: {
       monthKey,
       claimedDays: {}
@@ -317,10 +319,10 @@ export function getDefaultSave(lang?: GameLanguage): GameSave {
     dailyQuests: { date: '', quests: [], claimed: [false, false, false] },
     achievements: {},
     bag: {
-      herbs: { lavender: 2, frostroot: 0, adder: 0, gooseLiver: 0, sulfur: 0, ruby: 0, topaz: 0 },
-      potions: { heal1: 3, heal2: 0, heal3: 0 },
-      cards: { fire: 1, ice: 1, lightning: 1, wind: 0, poison: 0, arcane: 0 },
-      misc: { gem: 0, scroll: 1, key: 1 },
+      herbs: { lavender: 1, frostroot: 0, adder: 0, gooseLiver: 0, sulfur: 0, ruby: 0, topaz: 0 },
+      potions: { heal1: 1, heal2: 0, heal3: 0 },
+      cards: { fire: 1, ice: 1, lightning: 0, wind: 0, poison: 0, arcane: 0 },
+      misc: { gem: 0, scroll: 0, key: 0 },
       wands: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 0 },
       scrolls: { fire: 0, lightning: 0, necromancy: 0 }
     },
@@ -458,6 +460,7 @@ export function sanitizeGameSave(raw: unknown): GameSave {
     },
     pets: { ...def.pets },
     daily: { ...def.daily },
+    dailyRewards: createDefaultDailyRewards(),
     monthly: { ...def.monthly, claimedDays: {} },
     dailyQuests: { date: '', quests: [], claimed: [false, false, false] },
     achievements: {},
@@ -541,7 +544,7 @@ export function sanitizeGameSave(raw: unknown): GameSave {
     }
     if (isPlainObject(raw.inventory.potion)) {
       for (let i = 1; i <= 3; i++) {
-        merged.inventory.potion[i] = clampInt(raw.inventory.potion[String(i)], 0, 999, i === 1 ? 3 : 0);
+        merged.inventory.potion[i] = clampInt(raw.inventory.potion[String(i)], 0, 999, i === 1 ? 1 : 0);
       }
     }
   }
@@ -588,7 +591,6 @@ export function sanitizeGameSave(raw: unknown): GameSave {
   // Core guarantees
   merged.unlocked.spells.fire = true;
   merged.unlocked.spells.ice = true;
-  merged.unlocked.spells.lightning = true;
   merged.unlocked.wands[1] = true;
   merged.unlocked.skins.default = true;
   merged.unlocked.locations[0] = true;
@@ -604,6 +606,21 @@ export function sanitizeGameSave(raw: unknown): GameSave {
       last: typeof raw.daily.last === 'string' ? raw.daily.last.slice(0, 40) : '',
       streak: clampInt(raw.daily.streak, 0, 10000, 0),
       adDoubledDate: typeof raw.daily.adDoubledDate === 'string' ? raw.daily.adDoubledDate.slice(0, 40) : ''
+    };
+  }
+  if (isPlainObject(raw.dailyRewards)) {
+    merged.dailyRewards = normalizeDailyRewards(raw.dailyRewards as Partial<GameSave['dailyRewards']>);
+  } else if (merged.daily.streak > 0) {
+    const legacyStreak = Math.min(30, Math.max(0, merged.daily.streak));
+    const claimed: number[] = [];
+    for (let d = 1; d <= legacyStreak; d++) claimed.push(d);
+    const claimedToday = merged.daily.last === new Date().toDateString();
+    merged.dailyRewards = {
+      streakDay: legacyStreak,
+      lastClaimDate: claimedToday ? getLocalDateKey() : null,
+      claimedDays: claimed,
+      cycleCount: Math.floor(Math.max(0, merged.daily.streak - 1) / 30),
+      lastClaimTimestamp: claimedToday ? Date.now() : 0
     };
   }
   const now = new Date();
@@ -666,7 +683,6 @@ export function sanitizeGameSave(raw: unknown): GameSave {
       }
       merged.bag.cards.fire = Math.max(1, merged.bag.cards.fire);
       merged.bag.cards.ice = Math.max(1, merged.bag.cards.ice);
-      merged.bag.cards.lightning = Math.max(1, merged.bag.cards.lightning);
     }
     if (isPlainObject(raw.bag.misc)) {
       for (const k of Object.keys(def.bag.misc)) {
@@ -810,8 +826,8 @@ function sanitizeCheckpoint(raw: unknown): BattleSessionCheckpoint | null {
     playerStamina: clampFloat(raw.playerStamina, 0, 100_000, 100),
     playerMaxStamina: clampFloat(raw.playerMaxStamina, 10, 100_000, 100),
     playerGuardHp: clampFloat(raw.playerGuardHp, 0, 100_000, 100),
-    playerX3d: clampFloat(raw.playerX3d, -120, 120, 0),
-    playerZ3d: clampFloat(raw.playerZ3d, -120, 120, 48),
+    playerX3d: clampFloat(raw.playerX3d, -160, 160, 0),
+    playerZ3d: clampFloat(raw.playerZ3d, -160, 160, 48),
     weaponStance: raw.weaponStance === 'sword' ? 'sword' : 'staff',
     playerTorchLit: raw.playerTorchLit !== false,
     enemyHp: clampFloat(raw.enemyHp, 0, 200_000, 100),
@@ -880,7 +896,7 @@ export function computeHasProgress(
   if (slots.length > 0) return true;
   if (permanent.totalWins > 0 || (permanent.playerLevel || 1) > 1 || (permanent.playerXP || 0) > 0) return true;
   if ((permanent.castleStage || 1) > 1 || permanent.unlockedFreeWorld) return true;
-  if (permanent.coins !== 100 || permanent.selectedLocation > 0) return true;
+  if (permanent.coins !== 20 || permanent.selectedLocation > 0) return true;
   if (permanent.bestStreak > 0 || permanent.altarGrimoireClaimed) return true;
   if (Object.keys(permanent.achievements || {}).length > 0) return true;
   if (Object.values(permanent.ancientTomes || {}).some((v) => v > 0)) return true;

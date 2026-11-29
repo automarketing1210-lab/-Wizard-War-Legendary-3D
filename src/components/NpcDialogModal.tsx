@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { GameLanguage, useTranslation } from '../game/i18n';
 import { DialogOption, getMageDialog } from '../game/rpgWorldData';
+import { Sound } from '../game/sound';
 import { GameSave, NpcMageKey } from '../game/types';
 
 interface NpcDialogModalProps {
@@ -21,10 +22,19 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
   const { t } = useTranslation();
   const dialog = getMageDialog(npcKey, save, lang);
   const [replyText, setReplyText] = useState<string>(dialog.greeting);
+  const [voiceMuted, setVoiceMuted] = useState<boolean>(false);
+  const voiceMutedRef = useRef<boolean>(false);
+  voiceMutedRef.current = voiceMuted;
 
   useEffect(() => {
     setReplyText(dialog.greeting);
-  }, [npcKey, dialog.greeting]);
+    if (!voiceMutedRef.current) {
+      Sound.speakMageVoice(dialog.greeting, npcKey, lang);
+    }
+    return () => {
+      Sound.stopMageVoice();
+    };
+  }, [npcKey, dialog.greeting, lang]);
 
   return (
     <div
@@ -48,14 +58,52 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
               {dialog.speakerName}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-stone-900/80 hover:bg-stone-800 border border-amber-700/50 text-amber-200 font-bold cursor-pointer"
-            aria-label={t('bagCloseBtn')}
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceMuted(false);
+                Sound.speakMageVoice(replyText, npcKey, lang);
+              }}
+              className="min-h-[44px] px-2.5 rounded-xl bg-amber-950/70 hover:bg-amber-900/80 border border-amber-600/60 text-amber-200 text-xs font-bold cursor-pointer transition-colors"
+              title={t('npcVoiceReplay')}
+            >
+              {t('npcVoiceReplay')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceMuted(prev => {
+                  const next = !prev;
+                  if (next) {
+                    Sound.stopMageVoice();
+                  } else {
+                    Sound.speakMageVoice(replyText, npcKey, lang);
+                  }
+                  return next;
+                });
+              }}
+              className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                voiceMuted
+                  ? 'bg-stone-900/90 border-stone-600 text-stone-400'
+                  : 'bg-emerald-950/70 border-emerald-500/60 text-emerald-200'
+              }`}
+              title={voiceMuted ? t('npcVoiceMute') : t('npcVoiceOn')}
+            >
+              {voiceMuted ? t('npcVoiceMute') : t('npcVoiceOn')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                Sound.stopMageVoice();
+                onClose();
+              }}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-stone-900/80 hover:bg-stone-800 border border-amber-700/50 text-amber-200 font-bold cursor-pointer"
+              aria-label={t('bagCloseBtn')}
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Speech Bubble */}
@@ -71,10 +119,14 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
               type="button"
               onClick={() => {
                 if (opt.action === 'close') {
+                  Sound.stopMageVoice();
                   onClose();
                   return;
                 }
                 setReplyText(opt.responseText);
+                if (!voiceMuted) {
+                  Sound.speakMageVoice(opt.responseText, npcKey, lang);
+                }
                 onSelectOption(opt);
               }}
               className={`min-h-[44px] w-full text-left px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center justify-between gap-2 ${
@@ -92,3 +144,4 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
     </div>
   );
 };
+

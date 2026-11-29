@@ -1,3 +1,5 @@
+import type { DailyRewardsSave } from './dailyRewards';
+
 export interface SpellConfig {
   name: string;
   icon: string;
@@ -113,6 +115,7 @@ export interface WizardEntity {
   x3d?: number;
   z3d?: number;
   yaw?: number;
+  cameraYaw?: number;
   isMoving3d?: boolean;
   guardHp?: number;
   maxGuardHp?: number;
@@ -300,6 +303,13 @@ export interface EnemyMinion {
   peekTimer?: number;
   doubleDodgeLeft?: number;
   footstepAccum?: number;
+  spawnEmergenceT?: number;
+  spawnEmergenceMaxT?: number;
+  spawnSourceKind?: 'tomb' | 'rubble';
+  spawnOriginX?: number;
+  spawnOriginZ?: number;
+  spawnDirX?: number;
+  spawnDirZ?: number;
 }
 
 export interface ArenaTrapState {
@@ -328,7 +338,12 @@ export interface PendingPortalSpawn {
   timer: number;
   maxTimer: number;
   variant: SkeletonVariant;
+  sourceKind?: 'tomb' | 'rubble';
+  dirX?: number;
+  dirZ?: number;
 }
+
+export type PendingUndeadSpawn = PendingPortalSpawn;
 
 export type NpcMageKey = 'pyrokar' | 'saturas' | 'aerion' | 'torgalor' | 'xardas';
 
@@ -356,6 +371,9 @@ export interface GroundDropItem {
   color: string;
   bobPhase: number;
   age?: number;
+  spawnX?: number;
+  spawnZ?: number;
+  popHeight?: number;
 }
 
 export interface SanctuaryZoneDef {
@@ -392,7 +410,7 @@ export interface ArenaImpactEvent {
     | 'stone'
     | 'barrel'
     | 'trap'
-    | 'portal'
+    | 'rubble_crumble'
     | 'grimoire'
     | 'repulse'
     | 'deflect'
@@ -434,8 +452,9 @@ export interface ArenaChestState {
 }
 
 export interface LootInteractTarget {
-  kind: 'corpse' | 'chest' | 'npc' | 'drop' | 'tomb';
+  kind: 'corpse' | 'chest' | 'npc' | 'drop' | 'tomb' | 'secret_switch' | 'welkynd' | 'varla';
   id: number;
+  stringId?: string;
   npcKey?: NpcMageKey;
   itemId?: string;
   label: string;
@@ -568,6 +587,7 @@ export interface GameSave {
   };
   pets: Record<string, number>;
   daily: { last: string; streak: number; adDoubledDate?: string };
+  dailyRewards?: DailyRewardsSave;
   monthly: {
     monthKey: string;
     claimedDays: Record<number, boolean>;

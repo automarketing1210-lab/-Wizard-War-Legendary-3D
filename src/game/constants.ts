@@ -350,7 +350,7 @@ export const GRIMOIRE_CHAPTERS: GrimoireChapter[] = [
 
 export const PRICES = {
   wand: { 1: 60, 2: 110, 3: 200, 4: 380, 5: 700 },
-  spell: { fire: 0, ice: 0, lightning: 0, wind: 85, poison: 115, arcane: 150 } as Record<string, number>,
+  spell: { fire: 0, ice: 0, lightning: 60, wind: 85, poison: 115, arcane: 150 } as Record<string, number>,
   pet: { 1: 120, 2: 280, 3: 600 } as Record<number, number>,
   armor: {
     boots: { 1: 40, 2: 100, 3: 220, 4: 480 },

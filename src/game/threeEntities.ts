@@ -168,6 +168,7 @@ export function createRadialGlowTexture(): THREE.CanvasTexture {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
   cachedGlowTex = new THREE.CanvasTexture(canvas);
+  cachedGlowTex.userData.cached = true;
   return cachedGlowTex;
 }
 
@@ -934,6 +935,7 @@ export function createCastingMandala(color: THREE.Color): THREE.Group {
 
 function isCachedTexture(tex: any): boolean {
   if (!tex) return false;
+  if (tex.userData?.cached) return true;
   if (
     tex === cachedContactShadowTex ||
     tex === cachedGlowTex ||

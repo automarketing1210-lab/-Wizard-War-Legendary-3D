@@ -28,12 +28,18 @@ import {
   MAX_LEVEL,
   ELEMENTAL_SCROLLS,
   ElementalScrollId,
-  DAILY_STREAK_REWARDS,
   IN_APP_PACKS,
   InAppPackDef,
   MENU_AD_DAILY_LIMIT,
   MENU_AD_REWARD_COINS
 } from './game/constants';
+import {
+  applyDailyRewardClaimToSave,
+  canClaimDailyToday,
+  DAILY_REWARD_SCHEDULE,
+  DailyMilestoneType,
+  getNextClaimDay
+} from './game/dailyRewards';
 import { BAG_CATEGORIES } from './game/bagData';
 import { GameSave, BagItem, LootInteractTarget, SaveInfo, TouchControlsMode, WeaponStance } from './game/types';
 import {
@@ -67,6 +73,7 @@ import {
   STORY_QUEST_DEFS,
   getGearRankMultiplier
 } from './game/rpgWorldData';
+import { CASTLE_STAGE_META } from './game/arenaLayout';
 import { HeroSkillsLP, NpcMageKey } from './game/types';
 import {
   loadQualityPreference,
@@ -122,7 +129,7 @@ export default function App() {
 
   // Modal states
   const [modal, setModal] = useState<
-    'none' | 'menu' | 'pause' | 'shop' | 'bag' | 'quests' | 'ach' | 'win' | 'daily' | 'ad' | 'monthly' | 'locations' | 'saves' | 'combos' | 'perks' | 'grimoire'
+    'none' | 'menu' | 'pause' | 'shop' | 'bag' | 'quests' | 'ach' | 'win' | 'ad' | 'monthly' | 'locations' | 'saves' | 'combos' | 'perks' | 'grimoire'
   >('menu');
   const modalRef = useRef(modal);
   modalRef.current = modal;
@@ -172,8 +179,6 @@ export default function App() {
   const hitTimerRef = useRef<number | null>(null);
   const hurtTimerRef = useRef<number | null>(null);
   const [levelUpFlash, setLevelUpFlash] = useState(false);
-  const [dailyStreak, setDailyStreak] = useState(1);
-  const [dailyReward, setDailyReward] = useState<number>(DAILY_STREAK_REWARDS[0]);
   const autoDailyShownRef = useRef(false);
   const [adProgress, setAdProgress] = useState(0);
   const [adContext, setAdContext] = useState<'battle' | 'daily' | 'menu'>('battle');
@@ -186,6 +191,8 @@ export default function App() {
   const [gateUnlocked, setGateUnlocked] = useState(false);
   const gateUnlockedRef = useRef(false);
   gateUnlockedRef.current = gateUnlocked;
+  const [castleStage, setCastleStage] = useState<number>(() => saveManager.loadGame().payload.permanent.castleStage || 1);
+  const [gateOpenTriggered, setGateOpenTriggered] = useState(false);
   const [nearAltarGrimoire, setNearAltarGrimoire] = useState(false);
   const [grimoireBanner, setGrimoireBanner] = useState<{ firstTime: boolean } | null>(null);
   const [torchLit, setTorchLit] = useState(true);
@@ -199,6 +206,8 @@ export default function App() {
   npcDialogKeyRef.current = npcDialogKey;
   const [enlightenmentBanner, setEnlightenmentBanner] = useState<{ level: number } | null>(null);
   const enlightenmentTimerRef = useRef<number | null>(null);
+  const [stageThought, setStageThought] = useState<{ stage: number; text: string; accent: string } | null>(null);
+  const thoughtTimerRef = useRef<number | null>(null);
   const [graphicsQuality, setGraphicsQuality] = useState<QualityPreference>(() => loadQualityPreference());
   const [touchDetected, setTouchDetected] = useState<boolean>(() =>
     typeof window !== 'undefined' && (window.innerWidth < 1024 || detectIsMobileOrTouch())
@@ -291,6 +300,8 @@ export default function App() {
     setWeaponStance(eng.weaponStance);
     setNearbyLoot(eng.nearbyLootTarget ? { ...eng.nearbyLootTarget } : null);
     setActiveZoneId(eng.activeZoneId || 'circle_hall');
+    setCastleStage(eng.castleStage || 1);
+    setGateOpenTriggered(Boolean(eng.gateOpenTriggered));
     if (eng.p2) {
       if (eng.p2.waitingInAmbush) {
         const activeGuard = eng.enemyMinions[0];
@@ -445,13 +456,7 @@ export default function App() {
 
     const finishLoadingAndPrepareDaily = () => {
       if (disposed) return;
-      const today = new Date().toDateString();
-      const unclaimedDaily = initialSave.daily.last !== today;
-      const nextStreak = unclaimedDaily ? (initialSave.daily.streak || 0) + 1 : (initialSave.daily.streak || 1);
-      const streakIdx = Math.max(0, (nextStreak - 1) % DAILY_STREAK_REWARDS.length);
-      const bonus = DAILY_STREAK_REWARDS[streakIdx];
-      setDailyReward(bonus);
-      setDailyStreak(nextStreak);
+      const unclaimedDaily = canClaimDailyToday(initialSave.dailyRewards);
       setLoadingProgress(100);
       setLoadingStage(t('loadingStageReady'));
       emitGameLoading(100, t('loadingStageReady'));
@@ -463,7 +468,7 @@ export default function App() {
         setIsLoading(false);
         if (unclaimedDaily && !autoDailyShownRef.current && modalRef.current === 'menu') {
           autoDailyShownRef.current = true;
-          setModal('daily');
+          setModal('monthly');
         }
       }, 220);
     };
@@ -560,6 +565,22 @@ export default function App() {
     init3DScene();
 
     eng.onStateChange = refreshUI;
+    eng.onGateTriggered = () => {
+      threeSceneRef.current?.openCastleGate(true);
+      setGateOpenTriggered(true);
+      refreshUI();
+    };
+    eng.onStageChange = (stage: number) => {
+      threeSceneRef.current?.rebuildStage(stage, eng.save);
+      setCastleStage(stage);
+      setGateOpenTriggered(Boolean(eng.gateOpenTriggered));
+      refreshUI();
+    };
+    eng.onStageThought = (payload: { stage: number; text: string; accent: string }) => {
+      setStageThought(payload);
+      if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
+      thoughtTimerRef.current = window.setTimeout(() => setStageThought(null), 6500);
+    };
     eng.onKillFeed = (text, color) => {
       setKillFeed(prev => [...prev.slice(-3), { id: Date.now() + Math.random(), text, color }]);
     };
@@ -569,6 +590,7 @@ export default function App() {
       setTimeout(() => setToast(null), 3500);
     };
     eng.onGameOver = (winner, reward, evo, streak) => {
+      setStageThought(null);
       setBattleAdClaimed(false);
       setWinData({ winner, reward, evo, streak });
       emitGameCompleted(winner, { reward, totalWins: eng.save.totalWins });
@@ -625,6 +647,8 @@ export default function App() {
       }
       eng.keys.left = false;
       eng.keys.right = false;
+      eng.keys.turnLeft = false;
+      eng.keys.turnRight = false;
       eng.keys.forward = false;
       eng.keys.backward = false;
       eng.keys.duck = false;
@@ -701,6 +725,10 @@ export default function App() {
         window.clearInterval(adIntervalRef.current);
         adIntervalRef.current = null;
       }
+      if (thoughtTimerRef.current !== null) {
+        window.clearTimeout(thoughtTimerRef.current);
+        thoughtTimerRef.current = null;
+      }
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = 0;
@@ -752,6 +780,9 @@ export default function App() {
   useEffect(() => {
     if (threeSceneRef.current) {
       threeSceneRef.current.setMenuVista(modal === 'menu');
+    }
+    if (modal === 'menu' || modal === 'win') {
+      setStageThought(null);
     }
   }, [modal]);
 
@@ -833,6 +864,8 @@ export default function App() {
     }
     eng.keys.left = false;
     eng.keys.right = false;
+    eng.keys.turnLeft = false;
+    eng.keys.turnRight = false;
     eng.keys.forward = false;
     eng.keys.backward = false;
     eng.keys.duck = false;
@@ -945,10 +978,24 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+      if (e.code === 'KeyA') {
         eng.keys.left = true;
-      } else if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+      } else if (e.code === 'KeyD') {
         eng.keys.right = true;
+      } else if (e.code === 'ArrowLeft') {
+        if (viewModeRef.current === '3d') {
+          e.preventDefault();
+          eng.keys.turnLeft = true;
+        } else {
+          eng.keys.left = true;
+        }
+      } else if (e.code === 'ArrowRight') {
+        if (viewModeRef.current === '3d') {
+          e.preventDefault();
+          eng.keys.turnRight = true;
+        } else {
+          eng.keys.right = true;
+        }
       } else if (e.code === 'KeyW' || e.code === 'ArrowUp') {
         eng.keys.forward = true;
         if (viewMode === '2d' && !e.repeat) eng.doJump();
@@ -1037,8 +1084,16 @@ export default function App() {
     const handleKeyUp = (e: KeyboardEvent) => {
       const eng = engineRef.current;
       if (!eng) return;
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') eng.keys.left = false;
-      if (e.code === 'KeyD' || e.code === 'ArrowRight') eng.keys.right = false;
+      if (e.code === 'KeyA') eng.keys.left = false;
+      if (e.code === 'KeyD') eng.keys.right = false;
+      if (e.code === 'ArrowLeft') {
+        eng.keys.turnLeft = false;
+        eng.keys.left = false;
+      }
+      if (e.code === 'ArrowRight') {
+        eng.keys.turnRight = false;
+        eng.keys.right = false;
+      }
       if (e.code === 'KeyW' || e.code === 'ArrowUp') eng.keys.forward = false;
       if (e.code === 'KeyS' || e.code === 'ArrowDown') {
         eng.keys.backward = false;
@@ -1055,6 +1110,8 @@ export default function App() {
       if (!eng) return;
       eng.keys.left = false;
       eng.keys.right = false;
+      eng.keys.turnLeft = false;
+      eng.keys.turnRight = false;
       eng.keys.forward = false;
       eng.keys.backward = false;
       eng.keys.duck = false;
@@ -1106,12 +1163,14 @@ export default function App() {
     if (!eng) return;
 
     setGateUnlocked(false);
+    setGateOpenTriggered(false);
     if (threeSceneRef.current) {
       threeSceneRef.current.openCastleGate(false);
       threeSceneRef.current.setMenuVista(false);
     }
     setModal('none');
     eng.startGame();
+    threeSceneRef.current?.rebuildStage(eng.castleStage, eng.save);
     persistCurrentState('battle_start', true);
     syncHudAfterBattleInit(eng, 'play');
   }, [persistCurrentState, syncHudAfterBattleInit]);
@@ -1126,6 +1185,7 @@ export default function App() {
     const cp = env.payload.session;
 
     setGateUnlocked(false);
+    setGateOpenTriggered(false);
     if (threeSceneRef.current) {
       threeSceneRef.current.openCastleGate(false);
       threeSceneRef.current.setMenuVista(false);
@@ -1136,6 +1196,10 @@ export default function App() {
         setViewMode(cp.viewMode);
         eng.is3DMode = cp.viewMode === '3d';
       }
+      threeSceneRef.current?.rebuildStage(eng.castleStage, eng.save);
+      if (eng.gateOpenTriggered) {
+        threeSceneRef.current?.openCastleGate(true);
+      }
       threeSceneRef.current?.setPlayerTorchLit(eng.playerTorchLit);
       setModal('none');
       persistCurrentState('continue_resume', true);
@@ -1145,6 +1209,7 @@ export default function App() {
 
     setModal('none');
     eng.startGame();
+    threeSceneRef.current?.rebuildStage(eng.castleStage, eng.save);
     persistCurrentState('continue_hub', true);
     syncHudAfterBattleInit(eng, 'continue');
   }, [persistCurrentState, syncHudAfterBattleInit]);
@@ -1157,16 +1222,37 @@ export default function App() {
     // Resets only current session checkpoint; preserves all permanent upgrades, coins, skins & achievements
     const updated = startNewGameSave(eng.save);
     eng.save = updated.payload.permanent;
+    eng.save.castleStage = 1;
 
     setGateUnlocked(false);
+    setGateOpenTriggered(false);
     if (threeSceneRef.current) {
       threeSceneRef.current.openCastleGate(false);
       threeSceneRef.current.setMenuVista(false);
     }
     setModal('none');
-    eng.startGame();
+    eng.startGame(1);
+    threeSceneRef.current?.rebuildStage(1, eng.save);
     persistCurrentState('new_game', true);
     syncHudAfterBattleInit(eng, 'new_game');
+  }, [persistCurrentState, syncHudAfterBattleInit]);
+
+  const handleEnterFreeWorld = useCallback(() => {
+    Sound.init();
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    setGateUnlocked(false);
+    setGateOpenTriggered(false);
+    if (threeSceneRef.current) {
+      threeSceneRef.current.openCastleGate(false);
+      threeSceneRef.current.setMenuVista(false);
+    }
+    setModal('none');
+    eng.startGame(5);
+    threeSceneRef.current?.rebuildStage(5, eng.save);
+    persistCurrentState('enter_free_world', true);
+    syncHudAfterBattleInit(eng, 'play');
   }, [persistCurrentState, syncHudAfterBattleInit]);
 
   const grantInAppPack = useCallback(
@@ -1231,18 +1317,23 @@ export default function App() {
         }
         setModal('win');
       } else if (context === 'daily') {
-        if (eng.save.daily.last !== today) {
-          const doubled = dailyReward * 2;
-          eng.save.coins += doubled;
-          eng.save.daily.last = today;
-          eng.save.daily.adDoubledDate = today;
-          eng.save.daily.streak = dailyStreak;
+        const milestoneLabels: Record<DailyMilestoneType, string> = {
+          spell_wind: t('dailyMilestoneWind'),
+          perk_point: t('dailyMilestonePerk'),
+          spell_arcane: t('dailyMilestoneArcane'),
+          archmage_reliquary: t('dailyMilestoneReliquary')
+        };
+        const claimed = applyDailyRewardClaimToSave(eng.save, 2, milestoneLabels);
+        if (claimed) {
           persistCurrentState('ad_reward_daily', true);
           Sound.level();
-          setToast({ text: t('adFinishedFeed', { coins: doubled }), reward: doubled });
-          window.setTimeout(() => setToast(null), 3500);
+          const toastText = claimed.milestoneExtra
+            ? `${t('dailyCalendarToast', { coins: claimed.coinsGranted })} · ${claimed.milestoneExtra}`
+            : t('dailyCalendarToast', { coins: claimed.coinsGranted });
+          setToast({ text: toastText, reward: claimed.coinsGranted });
+          window.setTimeout(() => setToast(null), 3800);
         }
-        setModal(eng.running && eng.paused ? 'pause' : eng.running ? 'none' : 'menu');
+        setModal(adReturnModalRef.current === 'ad' ? 'monthly' : adReturnModalRef.current);
       } else {
         if (!eng.save.monetization) eng.save.monetization = {};
         const prevCount = eng.save.monetization.menuAdDate === today ? (eng.save.monetization.menuAdCount || 0) : 0;
@@ -1259,7 +1350,7 @@ export default function App() {
       }
       refreshUI();
     },
-    [battleAdClaimed, dailyReward, dailyStreak, persistCurrentState, refreshUI, winData.reward]
+    [battleAdClaimed, persistCurrentState, refreshUI, winData.reward]
   );
 
   const grantInAppPackRef = useRef(grantInAppPack);
@@ -1315,20 +1406,36 @@ export default function App() {
     setPendingPurchasePack(pack);
   }, []);
 
-  const handleClaimDaily = useCallback(() => {
-    const eng = engineRef.current;
-    if (!eng) return;
-    const today = new Date().toDateString();
-    if (eng.save.daily.last !== today) {
-      eng.save.coins += dailyReward;
-      eng.save.daily.last = today;
-      eng.save.daily.streak = dailyStreak;
-      persistCurrentState('daily_reward', true);
-      Sound.level();
-    }
-    setModal(eng.running && eng.paused ? 'pause' : eng.running ? 'none' : 'menu');
-    refreshUI();
-  }, [dailyReward, dailyStreak, persistCurrentState, refreshUI]);
+  const handleClaimDailyCalendar = useCallback(
+    (multiplier: 1 | 2) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (!canClaimDailyToday(eng.save.dailyRewards)) return;
+      if (multiplier === 2) {
+        startRewardedAd('daily', 'monthly');
+        return;
+      }
+      const milestoneLabels: Record<DailyMilestoneType, string> = {
+        spell_wind: t('dailyMilestoneWind'),
+        perk_point: t('dailyMilestonePerk'),
+        spell_arcane: t('dailyMilestoneArcane'),
+        archmage_reliquary: t('dailyMilestoneReliquary')
+      };
+      const claimed = applyDailyRewardClaimToSave(eng.save, 1, milestoneLabels);
+      if (claimed) {
+        persistCurrentState('daily_reward', true);
+        Sound.coin();
+        Sound.level();
+        const toastText = claimed.milestoneExtra
+          ? `${t('dailyCalendarToast', { coins: claimed.coinsGranted })} · ${claimed.milestoneExtra}`
+          : t('dailyCalendarToast', { coins: claimed.coinsGranted });
+        setToast({ text: toastText, reward: claimed.coinsGranted });
+        window.setTimeout(() => setToast(null), 3500);
+      }
+      refreshUI();
+    },
+    [persistCurrentState, refreshUI, startRewardedAd]
+  );
 
   const handleClaimWin = useCallback(() => {
     const eng = engineRef.current;
@@ -1719,7 +1826,18 @@ export default function App() {
           </button>
         )}
 
-        {/* Interactive Loot Prompt for Fallen Skeletons, Corner Chests, Ground Drops & Elemental Mages */}
+        {/* Castle Iron Portcullis Open Walk-Through Hint (Halls 1-4) */}
+        {gateOpenTriggered && castleStage < 5 && modal === 'none' && !npcDialogKey && !gateUnlocked && (
+          <div className="pointer-events-none absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 z-35 w-max max-w-[92vw] px-4 py-2 rounded-xl bg-gradient-to-r from-[#1c2e19]/95 via-[#132411]/95 to-[#1c2e19]/95 border-2 border-emerald-400/90 shadow-[0_0_28px_rgba(74,222,128,0.55)] text-center">
+            <div className="text-[11px] sm:text-xs font-black text-emerald-200 font-serif tracking-wide">
+              {tr('hudGateOpenHint', {
+                next: (CASTLE_STAGE_META[Math.min(5, castleStage + 1)] || CASTLE_STAGE_META[5]).name[lang]
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Loot Prompt for Fallen Skeletons, Grand Main Tomb, Corner Chests, Ground Drops & Elemental Mages */}
         {nearbyLoot && modal === 'none' && !npcDialogKey && !gateUnlocked && !nearAltarGrimoire && (
           <button
             onPointerDown={e => e.stopPropagation()}
@@ -1732,20 +1850,40 @@ export default function App() {
               <span>
                 {nearbyLoot.kind === 'chest'
                   ? '🧰'
-                  : nearbyLoot.kind === 'npc'
-                    ? '💬'
-                    : nearbyLoot.kind === 'drop'
-                      ? '✨'
-                      : '🦴'}
+                  : nearbyLoot.kind === 'tomb'
+                    ? (save.cryptKeys || 0) > 0
+                      ? '⚰️'
+                      : '🔒'
+                    : nearbyLoot.kind === 'secret_switch'
+                      ? '🧱'
+                      : nearbyLoot.kind === 'welkynd'
+                        ? '💠'
+                        : nearbyLoot.kind === 'varla'
+                          ? '✨'
+                          : nearbyLoot.kind === 'npc'
+                            ? '💬'
+                            : nearbyLoot.kind === 'drop'
+                              ? '✨'
+                              : '🦴'}
               </span>
               <span>
                 {nearbyLoot.kind === 'chest'
                   ? tr('hudLootOpen', { label: nearbyLoot.label })
-                  : nearbyLoot.kind === 'npc'
-                    ? tr('hudLootTalk', { label: nearbyLoot.label })
-                    : nearbyLoot.kind === 'drop'
-                      ? tr('hudLootPickup', { label: nearbyLoot.label })
-                      : tr('hudLootSearch', { label: nearbyLoot.label })}
+                  : nearbyLoot.kind === 'tomb'
+                    ? (save.cryptKeys || 0) > 0
+                      ? tr('hudTombOpen')
+                      : tr('hudTombLocked')
+                    : nearbyLoot.kind === 'secret_switch'
+                      ? tr('hudSecretSwitchOpen', { label: nearbyLoot.label })
+                      : nearbyLoot.kind === 'welkynd'
+                        ? tr('hudWelkyndUse')
+                        : nearbyLoot.kind === 'varla'
+                          ? tr('hudVarlaUse')
+                          : nearbyLoot.kind === 'npc'
+                            ? tr('hudLootTalk', { label: nearbyLoot.label })
+                            : nearbyLoot.kind === 'drop'
+                              ? tr('hudLootPickup', { label: nearbyLoot.label })
+                              : tr('hudLootSearch', { label: nearbyLoot.label })}
               </span>
             </div>
           </button>
@@ -1760,6 +1898,25 @@ export default function App() {
             <div className="text-[10px] sm:text-xs font-bold text-amber-100/90 mt-0.5">
               {tr('hudEnlightenmentSub')}
             </div>
+          </div>
+        )}
+
+        {/* Stage Awakening & Inner Monologue Banner */}
+        {stageThought && modal === 'none' && !npcDialogKey && !gateUnlocked && !gateOpenTriggered && !enlightenmentBanner && !nearAltarGrimoire && (
+          <div
+            style={{ borderColor: stageThought.accent }}
+            className="pointer-events-none absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-35 w-[min(90vw,36rem)] px-5 py-3 rounded-sm bg-[#100d0a]/92 border-y border-x-2 shadow-[0_14px_40px_rgba(0,0,0,0.92)] text-center transition-opacity duration-500"
+          >
+            <div
+              style={{ color: stageThought.accent }}
+              className="text-[10px] sm:text-[11px] font-black font-serif tracking-[0.18em] uppercase mb-1"
+            >
+              {(CASTLE_STAGE_META[stageThought.stage] || CASTLE_STAGE_META[1]).icon}{' '}
+              {(CASTLE_STAGE_META[stageThought.stage] || CASTLE_STAGE_META[1]).name[lang]}
+            </div>
+            <p className="text-xs sm:text-sm italic font-serif leading-relaxed text-amber-50/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+              «{stageThought.text}»
+            </p>
           </div>
         )}
 
@@ -1921,10 +2078,10 @@ export default function App() {
         {showExtendedHud && (
           <div className="hidden lg:flex absolute top-2.5 left-1/2 -translate-x-1/2 z-25 pointer-events-none flex-col items-center select-none text-center">
             <div className="text-xs sm:text-sm font-black tracking-[0.22em] text-amber-300 font-serif uppercase drop-shadow-[0_2px_4px_black]">
-              {tr('hudCenterBanner')}
+              {CASTLE_STAGE_META[castleStage]?.name[lang] || tr('hudCenterBanner')}
             </div>
-            <div className="mt-0.5 px-3 py-0.5 rounded-full bg-black/85 border border-purple-500/50 text-[10px] font-bold text-purple-200 shadow backdrop-blur-xs">
-              {tr('hudWaveLabel', { wave: ((save.selectedLocation || 0) % 2) + 1 })}
+            <div className="mt-0.5 px-3 py-0.5 rounded-full bg-black/85 border border-purple-500/50 text-[10px] font-bold text-purple-200 shadow">
+              {CASTLE_STAGE_META[castleStage]?.subtitle[lang] || tr('hudWaveLabel', { wave: ((save.selectedLocation || 0) % 2) + 1 })}
             </div>
           </div>
         )}
@@ -2718,7 +2875,9 @@ export default function App() {
         {/* Lightweight Frameless Start Menu over Live 3D Scene */}
         {modal === 'menu' && (() => {
           const today = new Date().toDateString();
-          const dailyUnclaimed = save.daily.last !== today;
+          const dailyUnclaimed = canClaimDailyToday(save.dailyRewards);
+          const nextDay = getNextClaimDay(save.dailyRewards);
+          const nextDailyReward = (DAILY_REWARD_SCHEDULE[nextDay - 1] || DAILY_REWARD_SCHEDULE[0]).coins;
           const usedMenuAds = save.monetization?.menuAdDate === today ? (save.monetization?.menuAdCount || 0) : 0;
           const canWatchMenuAd = usedMenuAds < MENU_AD_DAILY_LIMIT;
           return (
@@ -2796,16 +2955,26 @@ export default function App() {
                     </button>
                   )}
 
+                  {save.unlockedFreeWorld && (
+                    <button
+                      type="button"
+                      onClick={handleEnterFreeWorld}
+                      className="w-full min-h-[44px] py-2.5 px-6 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border border-emerald-300/60 font-black text-xs sm:text-sm tracking-[0.12em] uppercase cursor-pointer shadow-[0_8px_24px_rgba(0,0,0,0.75)] active:scale-[0.98] transition-all whitespace-nowrap"
+                    >
+                      {tr('menuEnterFreeWorld')}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleNewGame}
-                    className={`w-full min-h-[44px] py-2.5 px-6 rounded-xl font-black text-sm tracking-[0.16em] uppercase cursor-pointer active:scale-[0.98] transition-all whitespace-nowrap ${
+                    className={`w-full min-h-[44px] py-2.5 px-6 rounded-xl font-black text-sm tracking-[0.14em] uppercase cursor-pointer active:scale-[0.98] transition-all whitespace-nowrap ${
                       saveInfo.hasProgress
                         ? 'bg-[#1a1028]/90 hover:bg-[#28183d] text-amber-100 border border-amber-400/40'
                         : 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-[0_10px_30px_rgba(0,0,0,0.75)]'
                     }`}
                   >
-                    {tr('menuNewGame')}
+                    {save.unlockedFreeWorld ? tr('menuStartCastle') : tr('menuNewGame')}
                   </button>
 
                   {saveInfo.hasProgress && saveInfo.checkpointLabel && (
@@ -2821,11 +2990,11 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           Sound.coin();
-                          setModal('daily');
+                          setModal('monthly');
                         }}
                         className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500/90 to-orange-500/90 hover:brightness-110 text-slate-950 font-black text-xs tracking-wide cursor-pointer shadow-lg animate-pulse"
                       >
-                        {tr('menuDailyBtn', { reward: dailyReward })}
+                        {tr('menuDailyBtn', { reward: nextDailyReward })}
                       </button>
                     )}
 
@@ -2915,8 +3084,7 @@ export default function App() {
             <MonthlyModal
               save={save}
               onClose={closeSubModal}
-              onRefresh={refreshUI}
-              onUpdateSave={handleUpdateSave}
+              onClaim={handleClaimDailyCalendar}
             />
           )}
 
@@ -3527,69 +3695,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Daily Reward Modal (7-Day Streak + ×2 Ad Multiplier) */}
-        {modal === 'daily' && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-4">
-            <div className="w-[460px] max-w-full max-h-[92dvh] overflow-y-auto bg-gradient-to-br from-[#30205a] to-[#140a28] border-2 border-amber-400/70 rounded-3xl p-5 sm:p-6 text-center shadow-2xl">
-              <h2 className="text-2xl font-black text-amber-400 mb-1">{tr('dailyTitle')}</h2>
-              <p className="text-xs text-purple-200 mb-3">{tr('dailyStreakDesc', { streak: dailyStreak })}</p>
-
-              {/* 7-Day Streak Strip */}
-              <div className="grid grid-cols-7 gap-1 mb-4">
-                {DAILY_STREAK_REWARDS.map((rew, idx) => {
-                  const currentIdx = Math.max(0, (dailyStreak - 1) % DAILY_STREAK_REWARDS.length);
-                  const isToday = idx === currentIdx;
-                  const isPast = idx < currentIdx;
-                  return (
-                    <div
-                      key={idx}
-                      className={`p-1.5 rounded-xl border text-center flex flex-col items-center justify-center ${
-                        isToday
-                          ? 'bg-amber-500/25 border-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
-                          : isPast
-                            ? 'bg-emerald-900/35 border-emerald-500/40 opacity-75'
-                            : 'bg-black/40 border-purple-500/25 opacity-65'
-                      }`}
-                    >
-                      <span className="text-[9px] font-bold text-slate-300">
-                        {tr('dailyDayShort', { day: idx + 1 })}
-                      </span>
-                      <span className="text-xs font-black text-amber-300 font-mono mt-0.5">{rew}</span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="text-5xl my-2 animate-bounce">🎁</div>
-              <div className="text-3xl font-black text-amber-400 font-mono mb-4">+{dailyReward} 🪙</div>
-
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => startRewardedAd('daily', 'daily')}
-                  className="w-full py-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-cyan-600 hover:brightness-110 text-white font-black rounded-xl text-xs sm:text-sm cursor-pointer shadow-lg active:scale-95"
-                >
-                  {tr('dailyClaimDoubleBtn', { reward: dailyReward * 2 })}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClaimDaily}
-                  className="w-full py-2.5 bg-gradient-to-r from-amber-400 to-amber-600 hover:brightness-110 text-slate-950 font-black rounded-xl text-xs sm:text-sm cursor-pointer shadow active:scale-95"
-                >
-                  {tr('dailyClaimBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={closeSubModal}
-                  className="w-full py-2 bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs cursor-pointer"
-                >
-                  {tr('dailySkipBtn')}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* In-App Purchase Confirmation Modal (Portal / Test Checkout) */}
         {pendingPurchasePack && (() => {
           const titleKey =
@@ -3796,12 +3901,14 @@ export default function App() {
                     {tr('pauseCombosBtn')}
                   </button>
                 </div>
-                {save.daily.last !== new Date().toDateString() && (
+                {canClaimDailyToday(save.dailyRewards) && (
                   <button
-                    onClick={() => setModal('daily')}
+                    onClick={() => setModal('monthly')}
                     className="w-full py-2 bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 border border-amber-400/50 font-bold rounded-xl text-xs cursor-pointer"
                   >
-                    {tr('pauseDailyGiftBtn', { reward: dailyReward })}
+                    {tr('pauseDailyGiftBtn', {
+                      reward: (DAILY_REWARD_SCHEDULE[getNextClaimDay(save.dailyRewards) - 1] || DAILY_REWARD_SCHEDULE[0]).coins
+                    })}
                   </button>
                 )}
                 <div className="grid grid-cols-2 gap-2 pt-1">

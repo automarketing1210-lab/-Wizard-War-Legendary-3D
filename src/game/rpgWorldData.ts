@@ -121,28 +121,37 @@ export const CASTLE_ZONES: SanctuaryZoneDef[] = [
   {
     id: 'altar',
     name: { ru: 'Алтарь Стихий', en: 'Elemental Altar', zh: '元素祭坛' },
-    subtitle: { ru: 'Центр зала цитадели', en: 'Center of the Citadel Hall', zh: '城堡大厅中央' },
-    x: 0,
-    z: 0,
-    radius: 14.0,
+    subtitle: { ru: 'Центр двухуровневого двора', en: 'Heart of the Split-Level Courtyard', zh: '双层中庭核心' },
+    x: 24,
+    z: 34,
+    radius: 18.0,
     color: '#fbbf24'
+  },
+  {
+    id: 'throne_nave',
+    name: { ru: 'Тронный Неф', en: 'Grand Throne Nave', zh: '宏伟大王座中殿' },
+    subtitle: { ru: 'Парадный зал и верхняя терраса', en: 'Ceremonial Nave & Royal Terrace', zh: '庄严王座大殿与高台' },
+    x: 132,
+    z: 14,
+    radius: 36.0,
+    color: '#a855f7'
   },
   {
     id: 'main_tomb',
     name: { ru: 'Главная Гробница', en: 'Grand Main Tomb', zh: '主陵墓石棺' },
     subtitle: { ru: 'Открывается ключом со скелета [E]', en: 'Unlocked with Skeleton Key [E]', zh: '用骷髅掉落的钥匙开启 [E]' },
-    x: 0,
-    z: -46,
-    radius: 10.5,
+    x: 124,
+    z: -136,
+    radius: 18.0,
     color: '#fde047'
   },
   {
     id: 'north_gate',
     name: { ru: 'Железные Врата', en: 'Iron Portcullis Gate', zh: '铁栅栏城堡大门' },
     subtitle: { ru: 'Откроются после победы над стражами', en: 'Rises when all hall guardians fall', zh: '击败大厅守卫后升起' },
-    x: 0,
-    z: -70,
-    radius: 11.0,
+    x: 24,
+    z: -170,
+    radius: 16.0,
     color: '#94a3b8'
   }
 ];

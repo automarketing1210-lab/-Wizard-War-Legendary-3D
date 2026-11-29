@@ -1,176 +1,196 @@
 import React from 'react';
+import { Calendar, Check, Tv, X } from 'lucide-react';
 import { GameSave } from '../game/types';
-import { MONTHLY_CALENDAR_REWARDS } from '../game/constants';
-import { Sound } from '../game/sound';
-import { persistSave } from '../game/storage';
+import {
+  canClaimDailyToday,
+  DAILY_REWARD_SCHEDULE,
+  DailyMilestoneType,
+  getNextClaimDay,
+  normalizeDailyRewards
+} from '../game/dailyRewards';
 import { useTranslation } from '../game/i18n';
-import { getMonthlyRewardItem } from '../game/i18nCatalogs';
 
 interface MonthlyModalProps {
   save: GameSave;
   onClose: () => void;
-  onRefresh: () => void;
-  onUpdateSave?: (updater: (s: GameSave) => void) => void;
+  onClaim: (multiplier: 1 | 2) => void;
+  adPending?: boolean;
 }
 
-export const MonthlyModal: React.FC<MonthlyModalProps> = ({ save, onClose, onRefresh, onUpdateSave }) => {
-  const { lang, meta, t } = useTranslation();
-  const now = new Date();
-  const currentDay = now.getDate();
-  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const monthName = now.toLocaleString(meta.locale, { month: 'long', year: 'numeric' });
+export const MonthlyModal: React.FC<MonthlyModalProps> = ({
+  save,
+  onClose,
+  onClaim,
+  adPending = false
+}) => {
+  const { t } = useTranslation();
+  const dailyRewards = normalizeDailyRewards(save.dailyRewards);
+  const canClaimToday = canClaimDailyToday(dailyRewards);
+  const nextDailyDay = getNextClaimDay(dailyRewards);
+  const isFreshCycleReady = dailyRewards.streakDay >= 30 && canClaimToday;
+  const todayEntry = DAILY_REWARD_SCHEDULE[nextDailyDay - 1] || DAILY_REWARD_SCHEDULE[0];
 
-  const claimedDays = save.monthly?.claimedDays || {};
-
-  const grantMonthlyItem = (s: GameSave, day: number) => {
-    if (!s.bag.scrolls) s.bag.scrolls = { fire: 0, lightning: 0, necromancy: 0 };
-    switch (day) {
-      case 1: s.bag.herbs.lavender = (s.bag.herbs.lavender || 0) + 1; break;
-      case 2: s.bag.potions.heal1 = (s.bag.potions.heal1 || 0) + 1; break;
-      case 3: s.bag.herbs.frostroot = (s.bag.herbs.frostroot || 0) + 1; break;
-      case 4: s.bag.misc.scroll = (s.bag.misc.scroll || 0) + 1; break;
-      case 5: s.bag.herbs.ruby = (s.bag.herbs.ruby || 0) + 1; break;
-      case 6: s.bag.potions.heal2 = (s.bag.potions.heal2 || 0) + 1; break;
-      case 7:
-        s.bag.cards.wind = (s.bag.cards.wind || 0) + 1;
-        s.unlocked.spells.wind = true;
-        break;
-      case 8: s.bag.herbs.adder = (s.bag.herbs.adder || 0) + 1; break;
-      case 9: s.bag.herbs.sulfur = (s.bag.herbs.sulfur || 0) + 1; break;
-      case 10: s.bag.herbs.topaz = (s.bag.herbs.topaz || 0) + 1; break;
-      case 11: s.bag.potions.heal3 = (s.bag.potions.heal3 || 0) + 1; break;
-      case 12: s.bag.misc.key = (s.bag.misc.key || 0) + 1; break;
-      case 13: s.bag.herbs.gooseLiver = (s.bag.herbs.gooseLiver || 0) + 1; break;
-      case 14: s.bag.scrolls.fire = (s.bag.scrolls.fire || 0) + 1; break;
-      case 15: s.bag.misc.gem = (s.bag.misc.gem || 0) + 1; break;
-      case 16: s.bag.herbs.frostroot = (s.bag.herbs.frostroot || 0) + 2; break;
-      case 17: s.bag.herbs.lavender = (s.bag.herbs.lavender || 0) + 2; break;
-      case 18: s.bag.scrolls.lightning = (s.bag.scrolls.lightning || 0) + 1; break;
-      case 19: s.bag.herbs.ruby = (s.bag.herbs.ruby || 0) + 1; break;
-      case 20: s.bag.potions.heal2 = (s.bag.potions.heal2 || 0) + 2; break;
-      case 21: s.bag.scrolls.necromancy = (s.bag.scrolls.necromancy || 0) + 1; break;
-      case 22:
-        s.bag.cards.arcane = (s.bag.cards.arcane || 0) + 1;
-        s.unlocked.spells.arcane = true;
-        break;
-      case 23: s.bag.herbs.topaz = (s.bag.herbs.topaz || 0) + 1; break;
-      case 24: s.bag.herbs.sulfur = (s.bag.herbs.sulfur || 0) + 2; break;
-      case 25: s.bag.misc.key = (s.bag.misc.key || 0) + 2; break;
-      case 26: s.bag.potions.heal3 = (s.bag.potions.heal3 || 0) + 2; break;
-      case 27: s.bag.misc.gem = (s.bag.misc.gem || 0) + 2; break;
-      case 28: s.bag.misc.scroll = (s.bag.misc.scroll || 0) + 3; break;
-      case 29:
-        s.bag.scrolls.fire = (s.bag.scrolls.fire || 0) + 1;
-        s.bag.scrolls.lightning = (s.bag.scrolls.lightning || 0) + 1;
-        s.bag.scrolls.necromancy = (s.bag.scrolls.necromancy || 0) + 1;
-        break;
-      case 30:
-        s.bag.potions.heal3 = (s.bag.potions.heal3 || 0) + 2;
-        s.bag.misc.key = (s.bag.misc.key || 0) + 2;
-        s.bag.misc.gem = (s.bag.misc.gem || 0) + 1;
-        break;
-      case 31:
-        s.perkPoints = (s.perkPoints || 0) + 1;
-        s.bag.misc.gem = (s.bag.misc.gem || 0) + 2;
-        break;
+  const milestoneText = (milestone: DailyMilestoneType): string => {
+    switch (milestone) {
+      case 'spell_wind':
+        return t('dailyMilestoneWind');
+      case 'perk_point':
+        return t('dailyMilestonePerk');
+      case 'spell_arcane':
+        return t('dailyMilestoneArcane');
+      case 'archmage_reliquary':
+      default:
+        return t('dailyMilestoneReliquary');
     }
-  };
-
-  const handleClaimDay = (day: number, coins: number) => {
-    if (day !== currentDay) return;
-    if (claimedDays[day]) return;
-
-    const applyReward = (s: GameSave) => {
-      s.coins += coins;
-      grantMonthlyItem(s, day);
-      if (!s.monthly) {
-        s.monthly = { monthKey, claimedDays: {} };
-      }
-      s.monthly.claimedDays[day] = true;
-      s.daily.last = new Date().toDateString();
-    };
-
-    if (onUpdateSave) {
-      onUpdateSave(applyReward);
-    } else {
-      applyReward(save);
-      persistSave(save);
-      onRefresh();
-    }
-
-    Sound.coin();
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
-      <div className="w-[840px] max-w-full max-h-[92vh] flex flex-col bg-gradient-to-br from-[#2a174d] to-[#120824] border border-amber-400/50 rounded-3xl p-6 shadow-2xl overflow-y-auto">
-        <div className="flex justify-between items-center mb-3">
-          <div>
-            <h2 className="text-2xl font-black text-amber-400 tracking-wider">
-              {t('monthlyTitle')}
-            </h2>
-            <div className="text-xs text-purple-300 capitalize">{t('monthlyDayLabel', { month: monthName, day: currentDay })}</div>
+    <div
+      onPointerDown={e => e.stopPropagation()}
+      className="absolute inset-0 z-50 bg-black/88 flex items-center justify-center p-3 sm:p-4"
+    >
+      <div className="max-w-3xl w-full bg-[#0f172a] border border-slate-700/80 rounded-2xl p-4 sm:p-6 shadow-[0_24px_64px_rgba(0,0,0,0.95)] relative max-h-[92dvh] flex flex-col">
+        {/* Header (Zero-Pill Unboxed Metadata with Cinzel Title) */}
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <Calendar className="w-5 h-5 text-amber-400 shrink-0" />
+              <h2
+                className="text-lg sm:text-xl font-bold text-white truncate"
+                style={{ fontFamily: "'Cinzel', serif" }}
+              >
+                {t('dailyCalendarTitle')}
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">{t('dailyCalendarSubtitle')}</p>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 mt-2 tabular-nums">
+              <span className="font-semibold text-sky-300">
+                {t('dailyCalendarCycleLabel', { cycle: dailyRewards.cycleCount + 1 })}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span>{t('dailyCalendarProgressLabel', { day: dailyRewards.streakDay })}</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="text-amber-300 font-bold">🪙 {save.coins.toLocaleString()}</span>
+            </div>
           </div>
-          <div className="text-amber-300 font-black text-sm bg-amber-950/60 px-4 py-1.5 rounded-full border border-amber-500">
-            🪙 {save.coins}
-          </div>
-        </div>
 
-        <p className="text-xs text-slate-300 mb-4 bg-purple-950/40 p-3 rounded-xl border border-purple-500/20">
-          {t('monthlyDesc')}
-        </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-11 h-11 rounded-xl bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
         {/* 30-Day Grid */}
-        <div className="grid grid-cols-5 sm:grid-cols-7 gap-2.5 my-2">
-          {MONTHLY_CALENDAR_REWARDS.map(r => {
-            const isPast = r.day < currentDay;
-            const isToday = r.day === currentDay;
-            const isClaimed = !!claimedDays[r.day];
-            const canClaim = isToday && !isClaimed;
-            const itemName = getMonthlyRewardItem(r.day, lang);
+        <div className="flex-1 overflow-y-auto pr-1 my-4">
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2">
+            {DAILY_REWARD_SCHEDULE.map(entry => {
+              const isClaimed =
+                !isFreshCycleReady && dailyRewards.claimedDays.includes(entry.day);
+              const isTodayReady = canClaimToday && entry.day === nextDailyDay;
+              const isMilestone = Boolean(entry.milestone);
 
-            return (
-              <div
-                key={r.day}
-                className={`p-2.5 rounded-xl border flex flex-col items-center justify-between text-center transition-all ${
-                  isClaimed
-                    ? 'border-emerald-500/60 bg-emerald-950/30 opacity-70'
-                    : canClaim
-                    ? 'border-amber-400 bg-amber-400/20 shadow-[0_0_15px_#fbbf24] animate-pulse'
-                    : isPast
-                    ? 'border-white/10 bg-black/40 opacity-50'
-                    : 'border-white/5 bg-black/30 opacity-40'
-                }`}
-              >
-                <div className="text-[10px] font-black text-purple-300">{t('monthlyCardDay', { day: r.day })}</div>
-                <div className="text-sm font-black text-amber-400 font-mono my-1">+{r.coins} 🪙</div>
-                <div className="text-[10px] text-slate-300 truncate w-full">{itemName}</div>
+              return (
+                <div
+                  key={entry.day}
+                  className={`rounded-xl border p-2.5 flex flex-col justify-between min-h-[92px] transition-colors ${
+                    isTodayReady
+                      ? 'bg-sky-500/15 border-sky-400 text-white shadow-[0_0_18px_rgba(56,189,248,0.22)]'
+                      : isClaimed
+                        ? 'bg-slate-950/60 border-emerald-500/40 text-slate-400'
+                        : isMilestone
+                          ? 'bg-slate-950/95 border-amber-400/55 text-slate-100'
+                          : 'bg-slate-950/75 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`text-[11px] font-bold tabular-nums whitespace-nowrap ${
+                        isTodayReady
+                          ? 'text-sky-300'
+                          : isMilestone
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {t('dailyCalendarDayLabel', { day: entry.day })}
+                    </span>
+                    {isClaimed && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    {!isClaimed && isTodayReady && (
+                      <span className="text-[10px] font-bold text-sky-300 whitespace-nowrap">
+                        {t('dailyCalendarReadyLabel')}
+                      </span>
+                    )}
+                  </div>
 
-                {isClaimed ? (
-                  <span className="text-[10px] font-bold text-emerald-400 mt-1">{t('monthlyClaimed')}</span>
-                ) : canClaim ? (
-                  <button
-                    onClick={() => handleClaimDay(r.day, r.coins)}
-                    className="mt-1 px-2 py-0.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] rounded cursor-pointer shadow"
-                  >
-                    {t('monthlyClaimBtn')}
-                  </button>
-                ) : isPast ? (
-                  <span className="text-[10px] text-slate-500 mt-1">{t('monthlyMissed')}</span>
-                ) : (
-                  <span className="text-[10px] text-slate-500 mt-1">{t('monthlySoon')}</span>
-                )}
-              </div>
-            );
-          })}
+                  <div className="my-1.5 text-center">
+                    <div className="text-xl leading-none">{entry.icon}</div>
+                    <div className="text-xs font-extrabold text-amber-300 font-mono tabular-nums mt-1.5 whitespace-nowrap">
+                      +{entry.coins.toLocaleString()} 🪙
+                    </div>
+                  </div>
+
+                  {entry.milestone ? (
+                    <div
+                      className="text-[10px] text-amber-200/90 text-center leading-tight truncate"
+                      title={milestoneText(entry.milestone)}
+                    >
+                      {milestoneText(entry.milestone)}
+                    </div>
+                  ) : (
+                    <div className="h-[13px]" aria-hidden="true" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        <button
-          onClick={onClose}
-          className="mt-4 py-2.5 bg-purple-900/60 hover:bg-purple-800 text-white font-bold text-xs rounded-xl border border-purple-400/30 cursor-pointer"
-        >
-          {t('questsBackBtn')}
-        </button>
+        {/* Claim Action Footer */}
+        <div className="pt-4 border-t border-slate-800">
+          {canClaimToday ? (
+            <div className="space-y-2.5">
+              {todayEntry.milestone && (
+                <div className="text-xs font-semibold text-amber-200 text-center tabular-nums">
+                  {t('dailyCalendarDayLabel', { day: todayEntry.day })}: +{todayEntry.coins.toLocaleString()} 🪙 ·{' '}
+                  {milestoneText(todayEntry.milestone)}
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={adPending}
+                  onClick={() => onClaim(1)}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-sky-400 text-slate-950 hover:bg-sky-300 font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>
+                    {t('dailyCalendarClaimBtn')} (+{todayEntry.coins.toLocaleString()} 🪙)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={adPending}
+                  onClick={() => onClaim(2)}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 text-slate-950 hover:bg-amber-300 font-extrabold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Tv className="w-4 h-4 shrink-0" />
+                  <span>
+                    {t('dailyCalendarClaim2xBtn')} (+{(todayEntry.coins * 2).toLocaleString()} 🪙)
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="min-h-[44px] flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-emerald-400">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{t('dailyCalendarTomorrow')}</span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
