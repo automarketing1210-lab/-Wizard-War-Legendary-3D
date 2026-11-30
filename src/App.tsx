@@ -81,6 +81,7 @@ import {
   QualityPreference
 } from './game/graphicsQuality';
 import type { ThreeBattleScene, CameraMode } from './game/threeBattleScene';
+import { NewGameTrailerModal, prepareTrailerAudioContext } from './trailer';
 
 const LocationsModal = lazy(() => import('./components/LocationsModal').then(m => ({ default: m.LocationsModal })));
 const MonthlyModal = lazy(() => import('./components/MonthlyModal').then(m => ({ default: m.MonthlyModal })));
@@ -129,7 +130,7 @@ export default function App() {
 
   // Modal states
   const [modal, setModal] = useState<
-    'none' | 'menu' | 'pause' | 'shop' | 'bag' | 'quests' | 'ach' | 'win' | 'ad' | 'monthly' | 'locations' | 'saves' | 'combos' | 'perks' | 'grimoire'
+    'none' | 'menu' | 'trailer' | 'pause' | 'shop' | 'bag' | 'quests' | 'ach' | 'win' | 'ad' | 'monthly' | 'locations' | 'saves' | 'combos' | 'perks' | 'grimoire'
   >('menu');
   const modalRef = useRef(modal);
   modalRef.current = modal;
@@ -690,11 +691,13 @@ export default function App() {
       }
       if (acc > STEP * 2) acc = 0;
 
-      if (viewModeRef.current === '2d') {
-        eng.render();
-      }
-      if (threeSceneRef.current && viewModeRef.current === '3d') {
-        threeSceneRef.current.syncFromEngine(eng);
+      if (modalRef.current !== 'trailer') {
+        if (viewModeRef.current === '2d') {
+          eng.render();
+        }
+        if (threeSceneRef.current && viewModeRef.current === '3d') {
+          threeSceneRef.current.syncFromEngine(eng);
+        }
       }
     };
 
@@ -914,7 +917,7 @@ export default function App() {
         return;
       }
 
-      if (modalRef.current === 'grimoire' || modalRef.current === 'menu') {
+      if (modalRef.current === 'grimoire' || modalRef.current === 'menu' || modalRef.current === 'trailer') {
         return;
       }
 
@@ -1214,8 +1217,7 @@ export default function App() {
     syncHudAfterBattleInit(eng, 'continue');
   }, [persistCurrentState, syncHudAfterBattleInit]);
 
-  const handleNewGame = useCallback(() => {
-    Sound.init();
+  const startNewGameStage1 = useCallback(() => {
     const eng = engineRef.current;
     if (!eng) return;
 
@@ -1236,6 +1238,18 @@ export default function App() {
     persistCurrentState('new_game', true);
     syncHudAfterBattleInit(eng, 'new_game');
   }, [persistCurrentState, syncHudAfterBattleInit]);
+
+  const handleNewGame = useCallback(() => {
+    Sound.init();
+    prepareTrailerAudioContext();
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    if (threeSceneRef.current) {
+      threeSceneRef.current.setMenuVista(false);
+    }
+    setModal('trailer');
+  }, []);
 
   const handleEnterFreeWorld = useCallback(() => {
     Sound.init();
@@ -3959,6 +3973,14 @@ export default function App() {
             />
           )}
         </Suspense>
+
+        {/* Dedicated 30-second New Game Cinematic Intro Trailer */}
+        {modal === 'trailer' && (
+          <NewGameTrailerModal
+            lang={lang}
+            onComplete={startNewGameStage1}
+          />
+        )}
 
         {/* Loading & Error Recovery Screen */}
         {(isLoading || loadingError) && (

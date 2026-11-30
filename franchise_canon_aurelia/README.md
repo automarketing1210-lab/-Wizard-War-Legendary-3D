@@ -21,3 +21,6 @@
 | **Канон: 10 Эпох и Легенды** | [`./01_10_Epochs_20_Events_and_Legends.md`](./01_10_Epochs_20_Events_and_Legends.md) | 10 эпох, 20 ключевых событий, 20 легенд у костра и 20 именованных злодеев |
 | **Канон: 10 Школ и Держав** | [`./02_10_Magic_Schools_and_World_States.md`](./02_10_Magic_Schools_and_World_States.md) | Синтез 6 стихий Аурелии + 4 Высших Искусства Порога и 10 держав Архипелага |
 | **Канон: 20 Арок и 10-Летний План** | [`./03_10_Year_Franchise_and_20_Story_Arcs.md`](./03_10_Year_Franchise_and_20_Story_Arcs.md) | Связь 20 сюжетных арок со 120 главами, 10 книг, 6 комиксов и 10-летняя экосистема |
+| **Лаборатория Постановки и Старта** | [`./04_Cinematic_Intro_and_Pacing_Lab.md`](./04_Cinematic_Intro_and_Pacing_Lab.md) | Разбор пролога, трейлер-пролёта камеры, нативного обучения и интриги по шагам |
+| **Трейлер «Новая игра» (30 сек)** | [`./05_New_Game_30s_Intro_Trailer_Spec.md`](./05_New_Game_30s_Intro_Trailer_Spec.md) | Раскадровка, спиральный птичий облёт, всплывающие титры и звук после клика «Новая игра» |
+| **Музыка и Звук Трейлера** | [`./06_Trailer_Synthesized_Music_PlayGameFreeStudio.md`](./06_Trailer_Synthesized_Music_PlayGameFreeStudio.md) | **Play Game Free Studio:** 6-слойный WebAudio-синтез, звуковой логотип, лад и партитура |
